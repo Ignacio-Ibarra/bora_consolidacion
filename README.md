@@ -1,22 +1,9 @@
-# bora_consolidacion
+# bora_consolidacion — rama `enfoque_b`
 
-Laboratorio para consolidar la historia de avisos de una sociedad del BORA, al lado de `bora_explorer`.
+Enfoque B: el LLM recibe el estado actual de la sociedad y los avisos nuevos, y devuelve el estado completo actualizado (lote de 1 o mayor). Las demás ramas: `enfoque_a`, `enfoque_c`; lo común está en `main`.
 
-`main` tiene solo lo común a todos los enfoques:
-
-- `src/consolidacion/config.py`: modelo de Gemini, precios, rubros y asuntos que entran.
-- `src/consolidacion/historia.py`: búsqueda de la sociedad en `bora_historia` y clasificación de avisos (entran / registro).
-- `src/consolidacion/textos.py`: descarga del texto de cada aviso con `bora_extractor`, con cache en `data/`.
-
-## Enfoques (una rama por enfoque)
-
-| Rama | Enfoque | Estado |
-|---|---|---|
-| `enfoque_a` | Parsear cada aviso y consolidar por programa | no desarrollado |
-| `enfoque_b` | El LLM consolida: recibe el estado actual y los avisos nuevos y devuelve el estado completo (lote de 1 o mayor) | desarrollado |
-| `enfoque_c` | El LLM devuelve operaciones sobre un estado que guarda el programa | por desarrollar |
-
-Lo que quede como definitivo se pasa a `main`. La comparación de los enfoques está en `docs/empresas.md`, sección 18, del repo `bora_explorer`.
+Laboratorio para probar la consolidación de la historia de avisos de una sociedad, al lado de `bora_explorer`.
+Flujo: `bora_historia` (buscar la sociedad y sus avisos) → `bora_extractor` (texto de cada aviso) → LLM (estado consolidado, por lotes).
 
 ## Uso
 
@@ -25,4 +12,23 @@ cp .env.example .env      # completar GEMINI_API_KEY (el .env no se versiona)
 uv sync
 ```
 
-`data/` (textos y estados) tiene datos de personas de avisos públicos: no se versiona.
+Abrir `notebooks/consolidar.ipynb` y elegir el kernel `.venv` de este proyecto. La notebook solo corre el flujo.
+
+## Qué se edita
+
+| Archivo | Qué es |
+|---|---|
+| `src/consolidacion/modelo.py` | Modelo Pydantic que devuelve el LLM. Docstrings y `description` de los campos llegan al LLM |
+| `src/consolidacion/prompt.py` | System prompt y armado del mensaje de usuario |
+| `src/consolidacion/config.py` | Modelo de Gemini por defecto, temperatura, rubros que entran, asuntos excluidos, precios por modelo |
+| `src/consolidacion/historia.py` | Búsqueda en bora_historia y clasificación (entran / registro) |
+| `src/consolidacion/textos.py` | Descarga de textos con cache en `data/` |
+| `src/consolidacion/consolidar.py` | `consolidar(estado_previo, avisos_nuevos) → estado_nuevo`, por lotes |
+| `src/consolidacion/vista.py` | Resumen legible y chequeos de persistencia entre pasos |
+
+Los módulos se recargan solos (`%autoreload 2`): se edita el `.py` y se vuelve a correr la celda.
+
+## Datos
+
+`data/<empresa>/` guarda `textos.jsonl`, y por corrida `pasoK_prompt.txt` (el prompt exacto enviado), `pasoK_estado.json` y `resumen.json`.
+Tiene datos de personas de avisos públicos: no se versiona (`data/` y `.env` están en `.gitignore`).
