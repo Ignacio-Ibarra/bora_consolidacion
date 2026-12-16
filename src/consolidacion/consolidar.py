@@ -72,6 +72,8 @@ def correr(avisos: list[dict], por_lote: int, carpeta: Path, etiqueta: Optional[
     modelo = modelo or config.MODELO
     salida = carpeta / (etiqueta or f"lote{por_lote}_{modelo}")
     salida.mkdir(parents=True, exist_ok=True)
+    for viejo in salida.glob("paso*"):      # una corrida anterior con más pasos dejaría archivos que se mezclarían con esta
+        viejo.unlink()
     cliente = OpenAI(base_url=config.BASE_URL, api_key=config.api_key(), http_client=httpx.Client(timeout=180.0))
     estado, pasos, aplicados = estado_inicial, [], []
     clase, system = _config_esquema(tipo)
