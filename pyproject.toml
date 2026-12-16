@@ -23,3 +23,8 @@ packages = ["src/consolidacion"]
 [tool.uv.sources]
 bora-historia = { path = "../bora_historia", editable = true }
 bora-extractor = { path = "../bora_extractor", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
