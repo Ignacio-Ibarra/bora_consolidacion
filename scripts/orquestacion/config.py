@@ -24,7 +24,3 @@ RUBROS_ENTRADA = (
 # Asuntos (del timeline, en mayúsculas) que mandan un aviso a "registro" aunque su rubro entre. Las obligaciones negociables son
 # AVISOS COMERCIALES pero no cambian nada de la sociedad y transcriben un resumen del objeto que contamina el estado.
 ASUNTOS_EXCLUIDOS: tuple[str, ...] = ("OBLIGACIONES NEGOCIABLES",)
-
-# PROVISORIO: una rectificación o un complemento se extrae con el tipo `modificacion` (el traductor lee actos, no `Rectificacion[T]`).
-# La consolidación de rectificaciones como tales (aplicarlas al aviso que corrigen) está pendiente: docs/empresas.md, 17.4 y 17.5.
-RECTIFICACIONES_COMO_MODIFICACION = True

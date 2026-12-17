@@ -12,6 +12,7 @@ import unicodedata
 from typing import Optional
 
 from .reductor import Estado, Registro, _es_directorio, misma_direccion, reproducir
+from .rectificaciones import aplicar_a_constitucion, nro_normalizado, reemplazar_ops
 
 
 # ============================================================ identidad de personas
@@ -262,19 +263,56 @@ def actos_a_ops(aviso: str, fecha_publicacion: str, modificacion: dict, ident: I
     return ops
 
 
-def consolidar(constitucion: Optional[dict], modificaciones: list[dict]) -> tuple[Registro, Estado]:
-    """`constitucion`: {"aviso", "fecha", "parsed"} o None. `modificaciones`: [{"aviso", "fecha", "resultado"}] con `resultado` = dict de `Modificacion`.
+def consolidar(constitucion: Optional[dict], modificaciones: list[dict], rectificaciones: Optional[list[dict]] = None) -> tuple[Registro, Estado]:
+    """`constitucion`: {"aviso", "fecha", "parsed"} o None. `modificaciones`: [{"aviso", "fecha", "resultado"}] con `resultado` = dict de `ParsedDataModificacion`.
+    `rectificaciones`: [{"aviso", "fecha", "resultado"}] con `resultado` = dict de `Rectificacion[...]` (`rectifica_nro_aviso_interno`, `descripcion_cambio`, `cambios`).
 
-    Las personas se resuelven en orden cronológico de publicación, y los actos se aplican por fecha de acto."""
+    Las personas se resuelven en orden cronológico de publicación, y los actos se aplican por fecha de acto. Las rectificaciones se aplican antes, al aviso
+    que corrigen (se lo encuentra por su `nro_aviso_interno`); una cuyo aviso no está entre los dados no se aplica y deja una advertencia."""
     ident = Identidades()
-    todas = []
+    avisos_extra: list[str] = []
+    por_nro = {}                                                     # nro_aviso_interno -> ("constitucion", None) | ("modificacion", id de aviso)
+    if constitucion and nro_normalizado(constitucion["parsed"].get("nro_aviso_interno")):
+        por_nro[nro_normalizado(constitucion["parsed"]["nro_aviso_interno"])] = ("constitucion", constitucion["aviso"])
+    for m in modificaciones:
+        if nro_normalizado(m["resultado"].get("nro_aviso_interno")):
+            por_nro[nro_normalizado(m["resultado"]["nro_aviso_interno"])] = ("modificacion", m["aviso"])
+    rects = sorted(rectificaciones or [], key=lambda r: (r["fecha"], r["aviso"]))
+    notas = []                                                       # (fecha, aviso, texto): lo que corrigió cada rectificación, para la línea de tiempo
+    por_modificacion: dict[str, list[dict]] = {}
+    parsed_const = constitucion["parsed"] if constitucion else None
+    for r in rects:
+        res = r["resultado"]
+        citado = nro_normalizado(res.get("rectifica_nro_aviso_interno"))
+        destino = por_nro.get(citado)
+        if destino is None:
+            avisos_extra.append(f"{r['aviso']}: rectifica el aviso {res.get('rectifica_nro_aviso_interno') or '(no cita ninguno)'}, que no está entre los avisos de la empresa; no se aplicó")
+            continue
+        notas.append((r["fecha"], r["aviso"], res.get("descripcion_cambio") or "rectificación"))
+        if destino[0] == "constitucion":
+            parsed_const, adv = aplicar_a_constitucion(parsed_const, res.get("cambios") or {}, nombres_compatibles)
+            avisos_extra += [f"{r['aviso']}: {a}" for a in adv]
+        else:
+            por_modificacion.setdefault(destino[1], []).append(r)
+    orden = []                                                       # (fecha de publicación, tipo, aviso): constitución, modificaciones y rectificaciones, en ese orden
+    ops_de: dict[str, list[dict]] = {}
     if constitucion:
-        todas.append((constitucion["fecha"], 0, constitucion_a_ops(constitucion["aviso"], constitucion["fecha"], constitucion["parsed"], ident)))
+        orden.append((constitucion["fecha"], 0, constitucion["aviso"]))
+        ops_de[constitucion["aviso"]] = constitucion_a_ops(constitucion["aviso"], constitucion["fecha"], parsed_const, ident)
     for m in sorted(modificaciones, key=lambda m: (m["fecha"], m["aviso"])):
-        todas.append((m["fecha"], 1, actos_a_ops(m["aviso"], m["fecha"], m["resultado"], ident)))
-    reg = Registro(personas=ident.personas, advertencias=ident.advertencias)
-    for fecha, _, ops in todas:
-        for o in ops:
+        orden.append((m["fecha"], 1, m["aviso"]))
+        ops_de[m["aviso"]] = actos_a_ops(m["aviso"], m["fecha"], m["resultado"], ident)
+    for corregido, lista in por_modificacion.items():
+        for r in lista:
+            nuevas = actos_a_ops(r["aviso"], r["fecha"], r["resultado"].get("cambios") or {}, ident)
+            ops_de[corregido], ops_de[r["aviso"]], adv = reemplazar_ops(ops_de[corregido], nuevas, r["aviso"])
+            orden.append((r["fecha"], 2, r["aviso"]))
+            avisos_extra += adv
+    reg = Registro(personas=ident.personas, advertencias=ident.advertencias + avisos_extra)
+    for fecha, _, aviso in orden:
+        for o in ops_de[aviso]:
             o["fecha_efectiva"] = o.get("fecha_acto") or fecha
             reg.agregar(o)
+    for fecha, aviso, texto in notas:
+        reg.agregar({"op": "nota", "aviso": aviso, "texto": f"rectificación: {texto}", "fecha_efectiva": fecha})
     return reg, reproducir(reg)

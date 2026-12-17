@@ -17,18 +17,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))      # para importar `orquestacion` al correr el script
 
-from bora_historia import TipoAviso, doc_type_para_parser            # noqa: E402
+from bora_historia import doc_type_para_parser                         # noqa: E402
+from bora_parser.preprocessing.nro_aviso import extraer_citas          # noqa: E402
 
 from orquestacion import config, extraccion, historia, textos       # noqa: E402
 from consolidacion.reductor import ficha, linea_de_tiempo, reproducir  # noqa: E402
+from consolidacion.rectificaciones import nro_normalizado             # noqa: E402
 from consolidacion.traductor import consolidar                       # noqa: E402
 
 
-def doc_type_de(tipo: TipoAviso) -> str | None:
-    """Tipo con que se parsea. Provisorio: rectificaciones y complementos van como modificación (config.RECTIFICACIONES_COMO_MODIFICACION)."""
-    if tipo in (TipoAviso.RECTIFICACION, TipoAviso.COMPLEMENTARIO) and config.RECTIFICACIONES_COMO_MODIFICACION:
-        return "modificacion"
-    return doc_type_para_parser(tipo)
+def corregido_por(rect: dict, parseados: dict[str, dict]) -> str | None:
+    """Qué aviso corrige una rectificación, para elegir la forma de `cambios`: el rubro del aviso corregido si es una constitución, o "modificacion".
+    Se lo busca por los números que cita el texto (`parseados`: aviso -> {nro, rubro, doc_type}); sin cita que resuelva, None."""
+    for cita in extraer_citas(rect["texto"]):
+        for p in parseados.values():
+            if p["nro"] == cita:
+                return p["rubro"] if p["doc_type"] == "constitucion" else "modificacion"
+    return None
 
 
 def leer_aviso(a: dict, resultado: dict) -> str:
@@ -81,7 +86,7 @@ def main() -> int:
     for r in registro:
         print(f"   registro: {r['id']} {r['fecha']} {r['rubro']} · {r['motivo']}")
     carpeta = textos.carpeta_empresa(emp.razon_social) / "smoke"
-    parseados = carpeta / "parseados"
+    parseados_dir = carpeta / "parseados"
     carpeta.mkdir(parents=True, exist_ok=True)
 
     print("== 2. textos (bora_extractor)")
@@ -92,19 +97,21 @@ def main() -> int:
 
     print("== 3. tipo de cada aviso (router de bora_historia)")
     def tiene_domicilio(x):
-        return lambda: bool(extraccion.extraer(x, emp.razon_social, "constitucion", parseados, a.rehacer)["resultado"].get("company_address"))
-    consts, modifs, lineas = [], [], []
+        return lambda: bool(extraccion.extraer(x, emp.razon_social, "constitucion", parseados_dir, a.rehacer)["resultado"].get("company_address"))
+    consts, modifs, rects, lineas = [], [], [], []
     for x in sorted(con_texto, key=lambda x: (x["fecha"], x["id"])):
         t = historia.tipo_de_aviso(x, emp.avisos, x["texto"], tiene_domicilio(x))
-        dt = doc_type_de(t.tipo)
+        dt = doc_type_para_parser(t.tipo)
         lineas.append(f"{x['id']} {x['fecha']} {x['rubro']} -> {t.tipo.value} ({t.fuente.value if t.fuente else '-'}) parsea como {dt}: {t.motivo}")
         if dt == "constitucion":
             consts.append(x)
+        elif dt == "rectificacion":
+            rects.append(x)
         elif dt:
             modifs.append(x)
     (carpeta / "tipos.txt").write_text("\n".join(lineas), encoding="utf-8")
     print("\n".join("   " + l for l in lineas))
-    print(f"   {len(consts)} constitución(es), {len(modifs)} modificación(es)")
+    print(f"   {len(consts)} constitución(es), {len(modifs)} modificación(es), {len(rects)} rectificación(es) o complemento(s)")
     if len(consts) > 1:
         print("   OJO: hay más de una constitución (¿republicada?); se usa la primera.")
 
@@ -112,7 +119,7 @@ def main() -> int:
     registros = []
     const = None
     if consts:
-        reg = extraccion.extraer(consts[0], emp.razon_social, "constitucion", parseados, a.rehacer)
+        reg = extraccion.extraer(consts[0], emp.razon_social, "constitucion", parseados_dir, a.rehacer)
         registros.append(reg)
         const = {"aviso": consts[0]["id"], "fecha": consts[0]["fecha"], "parsed": reg["resultado"]}
         print(f"   {consts[0]['id']}: constituida {reg['resultado'].get('incorporation_date')}, {len(reg['resultado'].get('partners') or [])} socios")
@@ -120,9 +127,22 @@ def main() -> int:
         print("   no hay constitución en la lista: el estado parte de cero.")
     resultados = {}
     for x in modifs:
-        reg = extraccion.extraer(x, emp.razon_social, "modificacion", parseados, a.rehacer)
+        reg = extraccion.extraer(x, emp.razon_social, "modificacion", parseados_dir, a.rehacer)
         registros.append(reg)
         resultados[x["id"]] = reg["resultado"]
+    # las rectificaciones se parsean DESPUÉS: la forma de `cambios` depende del aviso que corrigen
+    parseados = {r["aviso"]: {"nro": nro_normalizado(r["resultado"].get("nro_aviso_interno")), "doc_type": r["doc_type"], "rubro": x["rubro"]}
+                 for r in registros for x in con_texto if x["id"] == r["aviso"]}
+    rectificaciones = []
+    for x in rects:
+        corregido = corregido_por(x, parseados)
+        if corregido is None:                                       # la cita no resuelve: se parsea igual (el consolidador avisa que no la aplicó)
+            corregido = x["rubro"] if x["rubro"].upper() in ("CONSTITUCION SA", "CONSTITUCION SAS", "CONTRATO SRL") else "modificacion"
+            print(f"   OJO: {x['id']} no cita ningún aviso de la empresa; se parsea como corrección de: {corregido}")
+        reg = extraccion.extraer(x, emp.razon_social, "rectificacion", parseados_dir, a.rehacer, rectifica=corregido)
+        registros.append(reg)
+        rectificaciones.append({"aviso": x["id"], "fecha": x["fecha"], "resultado": reg["resultado"]})
+        print(f"   {x['id']}: rectifica {reg['resultado'].get('rectifica_nro_aviso_interno')} ({corregido}): {reg['resultado'].get('descripcion_cambio')}")
     viejos = extraccion.desactualizados(registros)
     if viejos:
         print(f"   OJO: {len(viejos)} aviso(s) guardados con otro modelo o prompt que los de hoy (no se reparsean solos; usar --rehacer): {viejos}")
@@ -132,7 +152,7 @@ def main() -> int:
     (carpeta / "avisos.txt").write_text("\n\n".join(leer_aviso(x, resultados[x["id"]]) for x in modifs), encoding="utf-8")
     print("== 5. traductor + reductor")
     mods = [{"aviso": x["id"], "fecha": x["fecha"], "resultado": resultados[x["id"]]} for x in modifs]
-    reg, est = consolidar(const, mods)
+    reg, est = consolidar(const, mods, rectificaciones)
     salida = [emp.razon_social, "", ficha(est), "", "LINEA DE TIEMPO", linea_de_tiempo(est)]
     if a.a_fecha:
         salida += ["", f"=== ESTADO AL {a.a_fecha} ===", ficha(reproducir(reg, hasta=a.a_fecha))]
