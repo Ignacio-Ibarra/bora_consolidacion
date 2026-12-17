@@ -15,7 +15,7 @@ NO son actos, y no generan nada: el pie 'Autorizado según instrumento...' que d
 CAMBIOS
 En cada acto pueden producirse estos cambios, varios a la vez o solo alguno. Se completan solo si el acto los resuelve; los demás quedan en null.
 - designaciones: personas designadas, renovadas o ratificadas en un cargo. Una ratificación o una renovación por vencimiento de mandato es una designación.
-- directorio_completo: true solo si el acto designa el directorio entero de una SA ('designación de directorio', 'se designa el directorio', 'para integrar el directorio'); en ese caso nombrá en `designaciones` a todos los integrantes. Si solo se designa o reemplaza a algunas personas, no lo uses.
+- directorio_completo: true solo si el acto designa, elige o reelige el órgano de administración completo de una sociedad anónima o SAS ('designación de directorio', 'se designa el directorio', 'se elige: Directorio: ...', 'se reeligen los directores', 'para integrar el directorio', un nuevo período, o una lista con presidente y suplentes que reemplaza a la anterior); en ese caso nombrá en `designaciones` a todos los integrantes. Si solo se designa o reemplaza a una o algunas personas (por ejemplo un reemplazo por renuncia), no lo uses.
 - composicion_declarada: solo si el texto dice expresamente quiénes son los titulares del capital después del acto. Transcribila tal cual, con todos los titulares que nombra; es una declaración del aviso, no la calcules.
 - ceses: personas que dejan un cargo (renuncia, remoción, vencimiento, fallecimiento). Si el texto no dice de qué cargo cesa, `cargo` queda en null. Si el mismo acto renueva a quien cesa por vencimiento, informá ambos.
 - cesiones: cesión de cuotas o transferencia de acciones.

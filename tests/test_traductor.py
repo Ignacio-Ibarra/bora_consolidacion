@@ -171,3 +171,13 @@ def test_objeto_que_amplia_se_agrega_y_el_directorio_completo_no_duplica_ceses()
 def test_direcciones_con_puntos_en_caba_son_la_misma():
     from consolidacion.ops import misma_direccion
     assert misma_direccion("25 de Mayo 277 piso 12o CABA", "25 de mayo 277, piso 12°, C.A.B.A.")
+
+
+def test_cargo_con_caracter_y_direcciones_con_abreviaturas():
+    from consolidacion.ops import misma_direccion
+    from consolidacion.traductor import _cargo_norm
+    assert _cargo_norm("Director", "suplente") == _cargo_norm("Director Suplente") == _cargo_norm("Directora Suplente") == "director suplente"
+    assert _cargo_norm("Presidente", "titular") == "presidente" and _cargo_norm("Director", "titular") == "director titular"
+    assert misma_direccion("Souto 2855, Quilmes, prov. Bs. As.", "Souto 2855, Quilmes, Prov. Bs.As.")
+    assert misma_direccion('Av. de Mayo 982, 3° "B", CABA', 'Av.de Mayo 982, 3° "B", CABA')
+    assert not misma_direccion("Lavalle 1634, CABA", "Corrientes 960, CABA")

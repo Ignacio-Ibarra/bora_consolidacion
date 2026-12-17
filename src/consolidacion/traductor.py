@@ -120,11 +120,17 @@ def _cierre(c: Optional[str]) -> Optional[str]:
     return f"{int(m.group(1)):02d}/{int(m.group(2)):02d}" if m else (c or None)
 
 
-def _cargo_norm(c: Optional[str]) -> Optional[str]:
-    """'Socio Gerente', 'GERENCIA', 'gerente' -> 'gerente' (así el cese encuentra el cargo que se designó)."""
+def _cargo_norm(c: Optional[str], caracter: Optional[str] = None) -> Optional[str]:
+    """'Socio Gerente', 'GERENCIA', 'gerente' -> 'gerente' (así el cese encuentra el cargo que se designó).
+    El carácter se suma al cargo genérico: ('Director', 'suplente') -> 'director suplente'; ('Presidente', 'titular') sigue siendo 'presidente'."""
     if not c:
         return None
-    t = [{"gerencia": "gerente", "presidencia": "presidente", "vicepresidencia": "vicepresidente"}.get(x, x) for x in _tokens(c) if x != "socio"]
+    t = [{"gerencia": "gerente", "presidencia": "presidente", "vicepresidencia": "vicepresidente", "directora": "director", "administradora": "administrador",
+          "directores": "director"}.get(x, x) for x in _tokens(c) if x != "socio"]
+    if caracter == "suplente" and "suplente" not in t:
+        t.append("suplente")
+    elif caracter == "titular" and t in (["director"], ["administrador"]):
+        t.append("titular")
     return " ".join(t) or None
 
 
@@ -168,7 +174,7 @@ def constitucion_a_ops(aviso: str, fecha_publicacion: str, parsed: dict, ident: 
 
 
 def _misma_cargo(a: Optional[str], b: Optional[str]) -> bool:
-    return not a or not b or _tokens(a) == _tokens(b)
+    return not a or not b or a == b
 
 
 def _cesiones(c: dict, aviso: str, fecha: Optional[str], ident: Identidades) -> list[dict]:
@@ -210,15 +216,15 @@ def actos_a_ops(aviso: str, fecha_publicacion: str, modificacion: dict, ident: I
             if a.get("directorio_completo") and desig and _es_directorio(c.get("cargo") or "director"):
                 dom(c["persona"], pid)                           # el directorio nuevo cierra todo el anterior: el cese explícito sobra (y su cargo a veces viene mal rotulado)
                 continue
-            if any(p == pid and _misma_cargo(c.get("cargo"), d.get("cargo")) for d, p in desig):
+            if any(p == pid and _misma_cargo(_cargo_norm(c.get("cargo"), c.get("caracter")), _cargo_norm(d.get("cargo"), d.get("caracter"))) for d, p in desig):
                 dom(c["persona"], pid)                           # renovación: cesa y se designa en el mismo acto, la designación gana
                 continue
-            ops.append(_op("cesar", aviso, f, persona=pid, cargo=_cargo_norm(c.get("cargo")), caracter=c.get("caracter")))
+            ops.append(_op("cesar", aviso, f, persona=pid, cargo=_cargo_norm(c.get("cargo"), c.get("caracter")), caracter=c.get("caracter")))
             dom(c["persona"], pid)
         if a.get("directorio_completo") and desig:
             ops.append(_op("cerrar_directorio", aviso, f))             # después de los ceses explícitos y antes de las designaciones
         for d, pid in desig:
-            ops.append(_op("designar", aviso, f, persona=pid, cargo=_cargo_norm(d.get("cargo")), caracter=d.get("caracter")))
+            ops.append(_op("designar", aviso, f, persona=pid, cargo=_cargo_norm(d.get("cargo"), d.get("caracter")), caracter=d.get("caracter")))
             dom(d["persona"], pid)
         for c in a.get("cesiones") or []:
             ops += _cesiones(c, aviso, f, ident)

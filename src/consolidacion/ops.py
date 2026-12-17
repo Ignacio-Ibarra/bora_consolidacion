@@ -179,7 +179,8 @@ _ABREV = {"av": "avenida", "avda": "avenida", "cap": "capital", "fed": "federal"
 
 def _tokens_dir(d: str) -> set:
     s = unicodedata.normalize("NFKD", d or "").encode("ascii", "ignore").decode().lower()
-    s = s.replace(".", "")                                         # C.A.B.A. -> CABA, Av. -> Av
+    s = re.sub(r"\bc\.?\s*a\.?\s*b\.?\s*a\b\.?", "caba", s)         # C.A.B.A. -> caba
+    s = s.replace(".", " ")                                        # Av.de -> av de, Bs.As. -> bs as
     s = re.sub(r"(\d)\s*[oº°]\b", r"\1", s)                    # 8o, 8º, 8° -> 8
     return {_ABREV.get(t, t) for t in re.sub(r"[^a-z0-9 ]", " ", s).split() if t not in ("de", "del", "la", "los", "y", "ciudad", "autonoma", "buenos", "aires")}
 
@@ -303,7 +304,7 @@ def _aplicar(est: Estado, op: dict) -> None:
 
 def _es_directorio(cargo: str) -> bool:
     c = (cargo or "").lower()
-    return "presidente" in c or "director" in c
+    return "presidente" in c or "director" in c or "administrador" in c
 
 
 def _cargo(est: Estado, op: dict, crear_aviso: bool) -> None:
