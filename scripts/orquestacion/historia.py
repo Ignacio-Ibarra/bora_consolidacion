@@ -1,8 +1,11 @@
-"""Paso 1: buscar la sociedad en bora_historia y clasificar sus avisos."""
+"""Paso 1: buscar la sociedad en bora_historia y decidir de qué tipo es cada aviso (router de bora_historia)."""
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
-from bora_historia import Estado, TimelineClient
+from bora_historia import Estado, TimelineClient, TipoAviso, TipoDerivado, derivar_tipo
+from bora_historia.tipos import ASUNTOS_CONSTITUCION
+from bora_parser.preprocessing.classifier import detect_document_type
+from bora_parser.preprocessing.cleaner import clean_text
 
 from . import config
 
@@ -54,3 +57,18 @@ def clasificar(avisos: list[dict]) -> tuple[list[dict], list[dict]]:
             motivo = "asunto excluido"
         (registro if motivo else entran).append({**a, "motivo": motivo} if motivo else a)
     return entran, registro
+
+
+def tipo_de_aviso(aviso: dict, avisos: list[dict], texto: str, tiene_domicilio: Optional[Callable[[], bool]] = None) -> TipoDerivado:
+    """Tipo del aviso según el router de bora_historia. El regex (bora_parser) sobre el texto es una de sus entradas.
+
+    `avisos`: todos los de la sociedad (para contar las constituciones anteriores). `tiene_domicilio`: función que dice si el aviso trae
+    el domicilio de la sociedad; solo se llama si la respuesta del router depende de ello (parsear como constitución cuesta un LLM)."""
+    regex = detect_document_type(clean_text(texto))
+    anteriores = sum(1 for x in avisos if (x["fecha"], x["id"]) < (aviso["fecha"], aviso["id"]) and ASUNTOS_CONSTITUCION & set(x["asuntos"]))
+    comun = dict(n_anteriores_constitucion=anteriores)
+    con = derivar_tipo(regex, aviso["asuntos"], tiene_company_address=True, **comun)
+    sin = derivar_tipo(regex, aviso["asuntos"], tiene_company_address=False, **comun)
+    if con.tipo == sin.tipo:
+        return con
+    return derivar_tipo(regex, aviso["asuntos"], tiene_company_address=tiene_domicilio() if tiene_domicilio else None, **comun)
