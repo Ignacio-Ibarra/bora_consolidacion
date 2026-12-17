@@ -8,6 +8,8 @@ Piezas de este módulo (todo determinístico, sin LLM):
 - `vista_compacta(estado)`: el texto corto del estado que ve el LLM en la siguiente llamada.
 - `resumen`, `linea_de_tiempo`: vistas para leer el estado y su historia por fecha de acto.
 """
+import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Literal, Optional
 
@@ -172,6 +174,22 @@ class Estado:
         return asdict(self)
 
 
+_ABREV = {"av": "avenida", "avda": "avenida", "cap": "capital", "fed": "federal"}
+
+
+def _tokens_dir(d: str) -> set:
+    s = unicodedata.normalize("NFKD", d or "").encode("ascii", "ignore").decode().lower()
+    s = s.replace(".", "")                                         # C.A.B.A. -> CABA, Av. -> Av
+    s = re.sub(r"(\d)\s*[oº°]\b", r"\1", s)                    # 8o, 8º, 8° -> 8
+    return {_ABREV.get(t, t) for t in re.sub(r"[^a-z0-9 ]", " ", s).split() if t not in ("de", "del", "la", "los", "y", "ciudad", "autonoma", "buenos", "aires")}
+
+
+def misma_direccion(a: Optional[str], b: Optional[str]) -> bool:
+    """Misma dirección escrita distinto ('Víctor Martínez 498, CABA' / 'Victor Martinez 498 CABA'; 'Av.' / 'Avda.')."""
+    A, B = _tokens_dir(a), _tokens_dir(b)
+    return bool(A and B) and len(A & B) / min(len(A), len(B)) >= 0.85
+
+
 def _ev(est: Estado, op: dict, texto: str) -> None:
     est.eventos.append((op["fecha_efectiva"], op["aviso"], texto))
 
@@ -248,10 +266,28 @@ def _aplicar(est: Estado, op: dict) -> None:
         if _existe(est, op, "persona") and valor:
             p = est.personas[op["persona"]]
             hist = p.setdefault("domicilios_especiales" if t == "domicilio_especial" else "domicilios_reales", [])
-            if not hist or hist[-1]["valor"] != valor:                       # solo si cambia: un aviso repetido no suma
+            if not hist or not misma_direccion(hist[-1]["valor"], valor):    # solo si cambia: un aviso repetido o escrito distinto no suma
                 hist.append({"valor": valor, "fecha_acto": f, "aviso": av})
                 _ev(est, op, f"{'domicilio especial' if t == 'domicilio_especial' else 'domicilio real'} de {_nom(est, op['persona'])}: {valor}")
             p["special_address" if t == "domicilio_especial" else "personal_address"] = valor
+    elif t == "cerrar_directorio":                      # el acto designa el directorio completo: los cargos del directorio que no se renuevan terminan
+        quedan = [c for c in est.cargos if not _es_directorio(c["cargo"])]
+        cerrados = [c for c in est.cargos if _es_directorio(c["cargo"])]
+        est.cargos = quedan
+        if cerrados:
+            _ev(est, op, "nuevo directorio: terminan " + ", ".join(f"{c['cargo']} {_nom(est, c['persona'])}" for c in cerrados))
+    elif t == "foto_titulares":                         # composición que declara el aviso: manda sobre lo calculado con las cesiones
+        nuevos = {x["persona"]: x.get("cantidad") for x in op.get("titulares") or [] if x["persona"] in est.personas}
+        # las dudas de las cesiones de este mismo aviso (tenencia previa desconocida, cedente que no figuraba) quedan resueltas por la foto
+        est.advertencias = [w for w in est.advertencias if not (w.startswith(f"{av}:") and any(
+            x in w for x in ("no figuraba como socio", "tenencia previa era desconocida", "sin cantidad")))]
+        for pid in est.socios:
+            if pid not in nuevos:
+                est.advertencias.append(f"{av}: {_nom(est, pid)} figuraba como titular y la composición declarada ya no lo incluye; se lo quitó")
+            elif nuevos[pid] is not None and est.socios[pid].get("cantidad") not in (None, nuevos[pid]):
+                est.advertencias.append(f"{av}: {_nom(est, pid)} tenía {est.socios[pid]['cantidad']} según lo calculado y el aviso declara {nuevos[pid]}; se usa lo declarado")
+        est.socios = {pid: {"cantidad": q, "fecha_acto": f, "aviso": av, "declarada": True} for pid, q in nuevos.items()}
+        _ev(est, op, "composición declarada: " + ", ".join(f"{_nom(est, p)} ({q if q is not None else 's/cantidad'})" for p, q in nuevos.items()))
     elif t == "nota":                                   # cambios que no modifican el estado (denominación, transformación...): solo historia
         _ev(est, op, op.get("texto", ""))
     elif t == "completar_persona":
@@ -263,6 +299,11 @@ def _aplicar(est: Estado, op: dict) -> None:
                 elif p[c] != v:
                     est.advertencias.append(f"{av}: {_nom(est, op['persona'])} ya tenía {c}={p[c]!r} y el aviso informa {v!r}; se conserva el primero")
     # sin_efecto y los tipos incompletos no cambian nada
+
+
+def _es_directorio(cargo: str) -> bool:
+    c = (cargo or "").lower()
+    return "presidente" in c or "director" in c
 
 
 def _cargo(est: Estado, op: dict, crear_aviso: bool) -> None:
@@ -403,7 +444,9 @@ def ficha(est: Estado) -> str:
         dom = "; ".join(x for x in (("real: " + " | ".join(reales)) if reales else "", ("especial: " + " | ".join(esp)) if esp else "") if x) or "sin domicilio"
         return f"{p.get('name', pid)} ({doc}) — {dom}"
 
-    L = [f"Constituida: {est.fecha_constitucion}", f"Sede: {v('sede')}", f"Objeto: {v('objeto')}", "", "TITULARES:"]
+    objeto = v("objeto") or ""
+    L = [f"Constituida: {est.fecha_constitucion}", f"Sede: {v('sede')}",
+         f"Objeto ({len(objeto)} caracteres): {objeto[:400]}{'…' if len(objeto) > 400 else ''}", "", "TITULARES:"]
     L += [f"  - {quien(i)} — tenencia: {s['cantidad'] if s.get('cantidad') is not None else 'desconocida'}" for i, s in est.socios.items()] or ["  (ninguno conocido)"]
     L += ["", "DIRECTIVOS:"]
     L += [f"  - {c['cargo']}: {quien(c['persona'])}" for c in est.cargos] or ["  (ninguno conocido)"]

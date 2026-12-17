@@ -15,11 +15,13 @@ NO son actos, y no generan nada: el pie 'Autorizado según instrumento...' que d
 CAMBIOS
 En cada acto pueden producirse estos cambios, varios a la vez o solo alguno. Se completan solo si el acto los resuelve; los demás quedan en null.
 - designaciones: personas designadas, renovadas o ratificadas en un cargo. Una ratificación o una renovación por vencimiento de mandato es una designación.
+- directorio_completo: true solo si el acto designa el directorio entero de una SA ('designación de directorio', 'se designa el directorio', 'para integrar el directorio'); en ese caso nombrá en `designaciones` a todos los integrantes. Si solo se designa o reemplaza a algunas personas, no lo uses.
+- composicion_declarada: solo si el texto dice expresamente quiénes son los titulares del capital después del acto. Transcribila tal cual, con todos los titulares que nombra; es una declaración del aviso, no la calcules.
 - ceses: personas que dejan un cargo (renuncia, remoción, vencimiento, fallecimiento). Si el texto no dice de qué cargo cesa, `cargo` queda en null. Si el mismo acto renueva a quien cesa por vencimiento, informá ambos.
 - cesiones: cesión de cuotas o transferencia de acciones.
 - capital: aumento o reducción del capital social (no el valor de las cuotas).
 - sede: cambio de la sede social.
-- objeto: nuevo objeto social, con el texto completo.
+- objeto: cambio del objeto social. Si el aviso lo reemplaza, el texto completo nuevo (modo "reemplaza"); si lo amplía y solo transcribe las actividades que se incorporan, solo esas (modo "agrega").
 - denominacion_cambio: cambio de razón social.
 - plazo: prórroga o reconducción de la duración de la sociedad. `anios` solo si el texto da la duración total en años.
 - cierre_ejercicio: cambio de la fecha de cierre del ejercicio, como DD/MM.
@@ -35,6 +37,7 @@ REGLAS
 - Direcciones (sede, sede anterior, domicilios): tal como figuran en el texto, completas, con piso, departamento u oficina y localidad. No las normalices ni las acortes.
 - Cesiones: una `Cesion` por operación, con los cedentes y cesionarios que el texto nombra y las cantidades que informa. No armes pares ni repartas cantidades por tu cuenta: si el texto da solo el total, va en `cantidad_total`.
 - Reformas de plazo, capital, objeto o denominación van en su campo propio.
+- `composicion_declarada` no se deduce nunca de cesiones, aumentos de capital ni de otros actos: si el texto no la declara, null.
 - No inventes: lo que el texto no dice va en null. No deduzcas ni calcules tenencias, cargos ni fechas.
 - Devolvé SOLO JSON válido.
 """

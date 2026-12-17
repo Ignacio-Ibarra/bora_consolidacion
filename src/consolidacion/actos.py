@@ -65,8 +65,9 @@ class Sede(_Base):
 
 
 class Objeto(_Base):
-    """Nuevo objeto social."""
-    objeto_nuevo: str = Field(description="Texto completo del objeto nuevo.")
+    """Cambio del objeto social."""
+    objeto_nuevo: str = Field(description="El texto del objeto tal como lo transcribe el aviso. Si el aviso solo transcribe las actividades que se incorporan, es solo ese texto.")
+    modo: Literal["reemplaza", "agrega"] = Field(default="reemplaza", description="'agrega' si el aviso AMPLÍA el objeto e incorpora actividades ('amplió su objeto', 'incorporó las siguientes actividades') y transcribe solo las nuevas; 'reemplaza' si transcribe el objeto completo nuevo.")
 
 
 class Denominacion(_Base):
@@ -107,11 +108,20 @@ class Subsanacion(_Base):
     detalle: Optional[str] = Field(default=None, max_length=200, description="UNA oración corta. Nunca repitas el texto del aviso.")
 
 
+class Titular(BaseModel):
+    """Un titular de cuotas o acciones, tal como lo declara el aviso."""
+    model_config = ConfigDict(extra="ignore")
+    persona: Persona
+    cantidad: Optional[int] = Field(default=None, description="Cuotas o acciones que figuran para esta persona, solo si el texto las informa.")
+
+
 class Acto(BaseModel):
     """Una resolución con su fecha: acta de reunión o asamblea, escritura o instrumento. Un aviso trae uno o varios actos (cada fecha distinta es un acto). Una escritura que protocoliza un acta ya fechada es la misma resolución, no otro acto: usá la fecha del acta. Lo que se resolvió en el acto va en los campos de abajo; los que no se resolvieron quedan en null."""
     model_config = ConfigDict(extra="ignore")
     fecha: Optional[str] = Field(default=None, description="Fecha del acta, escritura o instrumento (no la de publicación), YYYY-MM-DD.")
     organo: Optional[str] = Field(default=None, description="Quién resolvió: reunión de socios, asamblea ordinaria o extraordinaria, directorio, escritura, etc.")
+    directorio_completo: Optional[bool] = Field(default=None, description="True solo si el acto designa el DIRECTORIO completo de una sociedad anónima (el texto dice 'designación de directorio', 'se designa el directorio', 'para integrar el directorio', un nuevo período): los cargos de directorio que no se nombran dejan de existir. False o null si solo se designan o reemplazan algunas personas.")
+    composicion_declarada: Optional[list[Titular]] = Field(default=None, description="Solo si el texto DECLARA expresamente quiénes son los titulares del capital tras este acto ('el capital queda suscripto así', 'suscripto por X e Y en partes iguales', 'la tenencia accionaria queda: ...'). Transcribí a todos los titulares que nombra, con su cantidad si la dice ('en partes iguales' sin cifras: null). Nunca la deduzcas de cesiones, ni de la constitución, ni de aumentos de capital: si el texto no la declara, null.")
     designaciones: Optional[list[Designacion]] = Field(default=None, description="Una por cada persona designada, renovada o ratificada en su cargo en este acto. Null si el acto no designa a nadie.")
     ceses: Optional[list[Cese]] = Field(default=None, description="Uno por cada persona que deja un cargo en este acto. Null si nadie cesa.")
     cesiones: Optional[list[Cesion]] = Field(default=None, description="Una por cada operación de cesión de este acto. Null si no hay cesiones.")

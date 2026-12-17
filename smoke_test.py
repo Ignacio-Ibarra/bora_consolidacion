@@ -50,15 +50,18 @@ def leer_aviso(a: dict, resultado: dict) -> str:
         return x["name"] + (f" ({d})" if d else "")
     L = [f"########## {a['id']}  publicado {a['fecha']}  {a['rubro']}", a["texto"], "", "--- EXTRAIDO"]
     for i, ac in enumerate(resultado.get("actos") or [], 1):
-        L.append(f"acto {i}: fecha {ac.get('fecha')}  ({ac.get('organo') or 'órgano no dicho'})")
+        L.append(f"acto {i}: fecha {ac.get('fecha')}  ({ac.get('organo') or 'órgano no dicho'})" + ("  [DIRECTORIO COMPLETO]" if ac.get("directorio_completo") else ""))
         for d in ac.get("designaciones") or []:
-            L.append(f"   designa {d.get('cargo')}{' ' + d['caracter'] if d.get('caracter') else ''}: {p(d['persona'])}")
+            car = d.get("caracter") if d.get("caracter") and d["caracter"] not in (d.get("cargo") or "").lower() else None
+            L.append(f"   designa {d.get('cargo')}{' ' + car if car else ''}: {p(d['persona'])}")
         for c in ac.get("ceses") or []:
             L.append(f"   cesa {c.get('cargo') or '(cargo no dicho)'}: {p(c['persona'])}  [{c.get('motivo')}]")
         for c in ac.get("cesiones") or []:
             ced = ", ".join(f"{p(x['persona'])} {x.get('cantidad') or ''}".strip() for x in c.get("cedentes") or [])
             rec = ", ".join(f"{p(x['persona'])} {x.get('cantidad') or ''}".strip() for x in c.get("cesionarios") or [])
             L.append(f"   cesión: {ced}  ->  {rec}  (total {c.get('cantidad_total')})")
+        if ac.get("composicion_declarada"):
+            L.append("   composición declarada: " + ", ".join(f"{p(x['persona'])} {x.get('cantidad') or ''}".strip() for x in ac["composicion_declarada"]))
         for k in ("capital", "sede", "plazo", "cierre_ejercicio", "sindicatura", "denominacion_cambio", "transformacion", "jurisdiccion", "subsanacion"):
             if ac.get(k):
                 L.append(f"   {k}: {ac[k]}")
@@ -77,6 +80,7 @@ def main() -> int:
     ap.add_argument("--id-aviso", dest="id_aviso")
     ap.add_argument("--modelo", default=None)
     ap.add_argument("--a-fecha", dest="a_fecha", help="además, el estado a esa fecha (YYYY-MM-DD)")
+    ap.add_argument("--rehacer-actos", dest="rehacer_actos", action="store_true", help="vuelve a llamar al LLM solo para las modificaciones")
     ap.add_argument("--rehacer", action="store_true", help="vuelve a llamar al LLM aunque haya caché")
     a = ap.parse_args()
     if not (a.nombre or a.cuit):
@@ -117,7 +121,7 @@ def main() -> int:
         print("   no hay constitución en la lista: el estado parte de cero.")
 
     print("== 4. modificaciones (actos por aviso)")
-    r = extraer_actos.correr(modifs, carpeta, etiqueta="actos", modelo=a.modelo, rehacer=a.rehacer) if modifs else {"resultados": {}, "costo_usd": 0}
+    r = extraer_actos.correr(modifs, carpeta, etiqueta="actos", modelo=a.modelo, rehacer=a.rehacer or a.rehacer_actos) if modifs else {"resultados": {}, "costo_usd": 0}
 
     (carpeta / "avisos.txt").write_text("\n\n".join(
         [leer_aviso(x, r["resultados"][x["id"]]) for x in modifs if x["id"] in r["resultados"]]), encoding="utf-8")

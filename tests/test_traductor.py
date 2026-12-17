@@ -110,3 +110,64 @@ def test_domicilio_del_gerente_igual_a_la_sede_es_especial_no_real():
     ana = next(iter(est.personas.values()))
     assert [d["valor"] for d in ana["domicilios_reales"]] == ["Arce 570, CABA"]
     assert ana["special_address"] == "Calle Larga 559, Piso 4, Of 401, CABA"
+
+
+def test_directorio_completo_cierra_los_cargos_no_renovados_y_direcciones_equivalentes_no_suman():
+    from consolidacion.ops import misma_direccion
+    assert misma_direccion("Víctor Martínez 498, CABA", "Victor Martinez 498 CABA")
+    assert misma_direccion("Av. Santa Fe 1924 piso 8o depto. 46 - CABA", "Avda. Santa Fe 1924, piso 8° depto. 46- CABA")
+    assert not misma_direccion("Lavalle 1634, CABA", "Corrientes 960, CABA")
+    const = {"aviso": "A1", "fecha": "2017-01-20", "parsed": {"incorporation_date": "17/01/2017", "company_address": "X 1, CABA",
+             "partners": [{"name": "Ana Pérez", "dni": 1}], "directors": [{"name": "Ana Pérez", "dni": 1, "role": "Presidente"},
+             {"name": "Luis Gómez", "dni": 2, "role": "Vicepresidente"}, {"name": "Pedro Ruiz", "dni": 3, "role": "Director suplente"}]}}
+    mod = {"actos": [{"fecha": "2022-01-21", "directorio_completo": True, "designaciones": [
+        {"persona": {"name": "Ana Pérez"}, "cargo": "Presidente"}, {"persona": {"name": "Paula Soto"}, "cargo": "Director suplente"}]}]}
+    _, est = consolidar(const, [{"aviso": "A2", "fecha": "2022-04-07", "resultado": mod}])
+    assert sorted((est.personas[c["persona"]]["name"], c["cargo"]) for c in est.cargos) == [("Ana Pérez", "presidente"), ("Paula Soto", "director suplente")]
+    _, antes = consolidar(const, [{"aviso": "A2", "fecha": "2022-04-07", "resultado": {"actos": [{**mod["actos"][0], "directorio_completo": None}]}}])
+    assert len(antes.cargos) == 4                                       # sin la marca, nadie cesa por omisión
+
+
+def test_composicion_declarada_es_una_foto_que_reemplaza_lo_calculado():
+    const = {"aviso": "A1", "fecha": "2017-05-10", "parsed": {"incorporation_date": "04/05/2017", "company_address": "X 1, CABA",
+             "partners": [{"name": "Ana Pérez", "dni": 1, "shares": 50}, {"name": "Luis Gómez", "dni": 2, "shares": 50}]}}
+    mod = {"actos": [{"fecha": "2026-03-30", "capital": {"capital_nuevo": 45788000}, "composicion_declarada": [
+        {"persona": {"name": "Ana Pérez"}, "cantidad": 20}, {"persona": {"name": "Paula Soto"}, "cantidad": 45768}]}]}
+    _, est = consolidar(const, [{"aviso": "A2", "fecha": "2026-05-22", "resultado": mod}])
+    assert {est.personas[p]["name"]: s["cantidad"] for p, s in est.socios.items()} == {"Ana Pérez": 20, "Paula Soto": 45768}
+    assert any("Luis Gómez" in w and "ya no lo incluye" in w for w in est.advertencias)
+    assert any("Ana Pérez tenía 50" in w for w in est.advertencias)
+    _, antes = consolidar(const, [])
+    assert len(antes.socios) == 2 and not antes.advertencias
+
+
+def test_titulares_sin_cantidad_en_la_composicion_declarada():
+    const = {"aviso": "A1", "fecha": "2017-05-10", "parsed": {"incorporation_date": "04/05/2017", "partners": [{"name": "Ana Pérez", "dni": 1}]}}
+    mod = {"actos": [{"fecha": "2020-09-02", "composicion_declarada": [{"persona": {"name": "Ana Pérez"}}, {"persona": {"name": "Pedro Ruiz"}}]}]}
+    _, est = consolidar(const, [{"aviso": "A2", "fecha": "2020-10-01", "resultado": mod}])
+    assert sorted(est.personas[p]["name"] for p in est.socios) == ["Ana Pérez", "Pedro Ruiz"] and not est.advertencias
+
+
+def test_la_foto_resuelve_las_dudas_de_las_cesiones_de_su_mismo_aviso():
+    const = {"aviso": "A1", "fecha": "2016-07-26", "parsed": {"incorporation_date": "18/07/2016", "partners": [{"name": "Ana Pérez", "dni": 1}]}}
+    mod = {"actos": [{"fecha": "2022-08-09",
+                      "cesiones": [{"cedentes": [{"persona": {"name": "Guido Stefani"}, "cantidad": 80}], "cesionarios": [{"persona": {"name": "Pedro Ruiz"}}]}],
+                      "composicion_declarada": [{"persona": {"name": "Ana Pérez"}, "cantidad": 128}, {"persona": {"name": "Pedro Ruiz"}, "cantidad": 80}]}]}
+    _, est = consolidar(const, [{"aviso": "A2", "fecha": "2022-08-17", "resultado": mod}])
+    assert not [w for w in est.advertencias if "Stefani" in w]
+
+
+def test_objeto_que_amplia_se_agrega_y_el_directorio_completo_no_duplica_ceses():
+    const = {"aviso": "A1", "fecha": "2012-03-01", "parsed": {"incorporation_date": "28/02/2012", "corporate_purpose": "Inmobiliaria.",
+             "partners": [{"name": "Ana Pérez", "dni": 1}], "directors": [{"name": "Ana Pérez", "dni": 1, "role": "Presidente"}]}}
+    mod = {"actos": [{"fecha": "2024-12-19", "objeto": {"objeto_nuevo": "Hotelería.", "modo": "agrega"}},
+                     {"fecha": "2025-01-10", "directorio_completo": True, "designaciones": [{"persona": {"name": "Luis Gómez"}, "cargo": "Presidente"}],
+                      "ceses": [{"persona": {"name": "Ana Pérez"}, "cargo": "Director Titular"}]}]}
+    _, est = consolidar(const, [{"aviso": "A2", "fecha": "2025-02-01", "resultado": mod}])
+    assert est.datos["objeto"]["valor"] == "Inmobiliaria. Hotelería."
+    assert [est.personas[c["persona"]]["name"] for c in est.cargos] == ["Luis Gómez"] and not est.advertencias
+
+
+def test_direcciones_con_puntos_en_caba_son_la_misma():
+    from consolidacion.ops import misma_direccion
+    assert misma_direccion("25 de Mayo 277 piso 12o CABA", "25 de mayo 277, piso 12°, C.A.B.A.")

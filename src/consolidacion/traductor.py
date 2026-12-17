@@ -11,7 +11,7 @@ import re
 import unicodedata
 from typing import Optional
 
-from .ops import Estado, Registro, reproducir
+from .ops import Estado, Registro, _es_directorio, misma_direccion, reproducir
 
 
 # ============================================================ identidad de personas
@@ -135,11 +135,6 @@ def _op(op: str, aviso: str, fecha: Optional[str], **campos) -> dict:
     return d
 
 
-def _misma_direccion(a: Optional[str], b: Optional[str]) -> bool:
-    A, B = set(_tokens(a or "")), set(_tokens(b or ""))
-    return bool(A and B) and len(A & B) / min(len(A), len(B)) >= 0.8
-
-
 def _dom_real(persona: dict, pid: str, aviso: str, fecha: Optional[str]) -> list[dict]:
     d = persona.get("personal_address") or persona.get("legal_address")
     return [_op("domicilio_real", aviso, fecha, persona=pid, domicilio_real=d)] if d else []
@@ -160,7 +155,7 @@ def constitucion_a_ops(aviso: str, fecha_publicacion: str, parsed: dict, ident: 
         ops += _dom_real(s, pid, aviso, f)
     for g in (parsed.get("gerentes") or []) + (parsed.get("directors") or []) + (parsed.get("administrators") or []):
         pid = ident.resolver(g, aviso)
-        if _misma_direccion(g.get("personal_address"), parsed.get("company_address")):
+        if misma_direccion(g.get("personal_address"), parsed.get("company_address")):
             # el parser pone el domicilio especial del gerente ("en la sede social") en personal_address: es especial, no real
             ops.append(_op("domicilio_especial", aviso, f, persona=pid, domicilio_especial=g["personal_address"]))
         else:
@@ -212,11 +207,16 @@ def actos_a_ops(aviso: str, fecha_publicacion: str, modificacion: dict, ident: I
         desig = [(d, ident.resolver(d["persona"], aviso)) for d in a.get("designaciones") or []]
         for c in a.get("ceses") or []:
             pid = ident.resolver(c["persona"], aviso)
+            if a.get("directorio_completo") and desig and _es_directorio(c.get("cargo") or "director"):
+                dom(c["persona"], pid)                           # el directorio nuevo cierra todo el anterior: el cese explícito sobra (y su cargo a veces viene mal rotulado)
+                continue
             if any(p == pid and _misma_cargo(c.get("cargo"), d.get("cargo")) for d, p in desig):
                 dom(c["persona"], pid)                           # renovación: cesa y se designa en el mismo acto, la designación gana
                 continue
             ops.append(_op("cesar", aviso, f, persona=pid, cargo=_cargo_norm(c.get("cargo")), caracter=c.get("caracter")))
             dom(c["persona"], pid)
+        if a.get("directorio_completo") and desig:
+            ops.append(_op("cerrar_directorio", aviso, f))             # después de los ceses explícitos y antes de las designaciones
         for d, pid in desig:
             ops.append(_op("designar", aviso, f, persona=pid, cargo=_cargo_norm(d.get("cargo")), caracter=d.get("caracter")))
             dom(d["persona"], pid)
@@ -224,12 +224,17 @@ def actos_a_ops(aviso: str, fecha_publicacion: str, modificacion: dict, ident: I
             ops += _cesiones(c, aviso, f, ident)
             for x in (c.get("cedentes") or []) + (c.get("cesionarios") or []):
                 dom(x["persona"], ident.resolver(x["persona"], aviso))
+        if a.get("composicion_declarada"):                            # al final de los hechos del acto: es la foto de cómo quedó
+            ops.append(_op("foto_titulares", aviso, f, titulares=[
+                {"persona": ident.resolver(t["persona"], aviso), "cantidad": t.get("cantidad")} for t in a["composicion_declarada"]]))
+            for t in a["composicion_declarada"]:
+                dom(t["persona"], ident.resolver(t["persona"], aviso))
         if a.get("capital") and a["capital"].get("capital_nuevo") is not None:
             ops.append(_op("cambiar_capital", aviso, f, capital={"monto": a["capital"]["capital_nuevo"]}))
         if a.get("sede"):
             ops.append(_op("cambiar_sede", aviso, f, sede=a["sede"]["sede_nueva"]))
         if a.get("objeto"):
-            ops.append(_op("cambiar_objeto", aviso, f, objeto=a["objeto"]["objeto_nuevo"], objeto_modo="reemplaza"))
+            ops.append(_op("cambiar_objeto", aviso, f, objeto=a["objeto"]["objeto_nuevo"], objeto_modo=a["objeto"].get("modo") or "reemplaza"))
         if a.get("plazo"):
             p = a["plazo"]
             if p.get("anios"):
