@@ -13,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-from bora_parser import GeneralResult, parse_document
+from bora_parser import ConstitucionResult, parse_document
 from bora_parser.preprocessing.classifier import detect_document_type
 from bora_parser.preprocessing.cleaner import clean_text
 
@@ -33,7 +33,7 @@ def parsear_constitucion(aviso: dict, empresa: str, carpeta: Path, rehacer: bool
             "json_metadata": {"rubro": aviso["rubro"], "fecha_desde": f"{dia}/{mes}/{anio}", "fecha_hasta": f"{dia}/{mes}/{anio}"}}
     salida = parse_document(meta, provider="gemini")
     res = getattr(salida, "result", salida)                       # parse_document devuelve un LLMParseOutput con .result
-    if not isinstance(res, GeneralResult):
+    if not isinstance(res, ConstitucionResult):
         print(f"  {aviso['id']} se detectó como rectificación/complemento, no como constitución: se ignora.")
         return None
     d = res.data.model_dump()
