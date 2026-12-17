@@ -1,165 +1,37 @@
-"""Enfoque C: el LLM devuelve OPERACIONES y el programa mantiene el estado.
+"""Reductor: reconstruye el estado de una sociedad (o su estado a una fecha) a partir de las operaciones que arma el traductor.
 
-Piezas de este módulo (todo determinístico, sin LLM):
-- `Respuesta` / `Operacion`: lo que devuelve el LLM (se manda como esquema). Las descripciones de los campos llegan al LLM.
-- `Registro`: guarda las personas y las operaciones aceptadas. Resuelve los alias de personas nuevas y aplica las rectificaciones.
-- `reproducir(registro)`: reconstruye el `Estado` desde cero aplicando las operaciones ordenadas por FECHA DE ACTO. Como siempre se
-  reconstruye, un aviso publicado tarde con un acto viejo cae en su lugar y una rectificación se resuelve sin volver al LLM.
-- `vista_compacta(estado)`: el texto corto del estado que ve el LLM en la siguiente llamada.
-- `resumen`, `linea_de_tiempo`: vistas para leer el estado y su historia por fecha de acto.
+Todo determinístico, sin LLM:
+- `Registro`: las personas y las operaciones, con los ids de persona ya resueltos.
+- `reproducir(registro, hasta=None)`: reconstruye el `Estado` desde cero aplicando las operaciones ordenadas por FECHA DE ACTO
+  (no de publicación). Como siempre se reconstruye, un aviso publicado tarde con un acto viejo cae en su lugar y se puede pedir el
+  estado a cualquier fecha.
+- `ficha` y `linea_de_tiempo`: las vistas para leer el estado y su historia.
+
+Operaciones (`op["op"]`): constituir, suscribir, ceder, designar, cesar, cerrar_directorio, foto_titulares, cambiar_sede,
+cambiar_capital, cambiar_plazo, cambiar_cierre, cambiar_sindicatura, cambiar_objeto, domicilio_real, domicilio_especial y nota.
 """
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
-from typing import Literal, Optional
+from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
-
-
-# ============================================================ lo que devuelve el LLM
-class _B(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-
-class DatosPersona(_B):
-    dni: Optional[int] = None
-    cuit: Optional[int] = None
-    nationality: Optional[str] = None
-    civil_status: Optional[str] = None
-    profession: Optional[str] = None
-    birth_date: Optional[str] = Field(default=None, description="YYYY-MM-DD.")
-    personal_address: Optional[str] = Field(default=None, description="Domicilio personal (real), completo. No es el domicilio especial ni la sede.")
-
-
-class PersonaNueva(DatosPersona):
-    """Una persona que el estado actual NO tiene en PERSONAS. Si ya figura ahí, no la declares: citala por su id."""
-    alias: str = Field(description="Alias local para citarla en las operaciones de esta respuesta: n1, n2, n3...")
-    name: str
-
-
-class Capital(_B):
-    monto: Optional[int] = Field(default=None, description="En pesos, sin puntos ni comas.")
-    cuotas: Optional[int] = Field(default=None, description="Cantidad de cuotas o acciones.")
-    valor_nominal: Optional[int] = None
-
-
-TIPOS_OP = (
-    "constituir", "suscribir", "ceder", "designar", "cesar", "ratificar", "cambiar_sede", "cambiar_capital", "cambiar_plazo",
-    "cambiar_cierre", "cambiar_sindicatura", "cambiar_objeto", "completar_persona", "sin_efecto",
-)
-
-
-class Operacion(_B):
-    """Un acto del aviso, expresado sobre el estado actual. Completá solo los campos que corresponden a `op`.
-
-    - constituir: fecha_acto, capital, sede, objeto, plazo_anios, cierre, tiene_sindicatura (los que el aviso informe).
-    - suscribir: persona y cantidad (cuotas o acciones que suscribe un socio fundador; cantidad null si no se informa).
-    - ceder: de (cedente), a (cesionario), cantidad (null si el aviso no la dice).
-    - designar: persona, cargo, caracter, domicilio_especial.
-    - cesar: persona y cargo (renuncia, remoción o vencimiento).
-    - ratificar: persona, cargo, domicilio_especial (se confirma a quien ya tenía el cargo).
-    - cambiar_sede: sede. cambiar_capital: capital. cambiar_plazo: plazo_anios. cambiar_cierre: cierre. cambiar_sindicatura: tiene_sindicatura.
-    - cambiar_objeto: objeto y objeto_modo ("reemplaza" o "agrega" si el aviso transcribe solo actividades nuevas).
-    - completar_persona: persona y datos (datos personales que el aviso informa de alguien ya conocido).
-    - sin_efecto: el aviso no contiene ningún acto societario (obligaciones negociables, convocatoria, balance...).
-    """
-    op: Literal[TIPOS_OP] = Field(description="Tipo de operación.")
-    aviso: str = Field(description="Id del aviso del que sale esta operación, por ejemplo A133737.")
-    fecha_acto: Optional[str] = Field(default=None, description="Fecha del acto (escritura, acta, reunión o instrumento) YYYY-MM-DD. No es la fecha de publicación ni la de certificación notarial. Null si el texto no la dice.")
-    rectifica: Optional[str] = Field(default=None, description="Si este aviso RECTIFICA una operación de otro aviso, el id de ese aviso rectificado; esta operación reemplaza a la equivalente de aquel.")
-    persona: Optional[str] = Field(default=None, description="Id de una persona conocida (p1, p2...) o alias de una nueva (n1...).")
-    de: Optional[str] = Field(default=None, description="Cedente: id o alias.")
-    a: Optional[str] = Field(default=None, description="Cesionario: id o alias.")
-    cantidad: Optional[int] = Field(default=None, description="Cuotas o acciones. Null si el aviso no la informa; no la calcules ni la repartas por tu cuenta.")
-    cargo: Optional[str] = Field(default=None, description="gerente, presidente, vicepresidente, director titular, director suplente, síndico, etc.")
-    caracter: Optional[Literal["titular", "suplente"]] = None
-    domicilio_especial: Optional[str] = Field(default=None, description="Domicilio especial constituido para notificaciones. No es la sede ni el domicilio personal.")
-    sede: Optional[str] = Field(default=None, description="Sede social, completa.")
-    capital: Optional[Capital] = None
-    plazo_anios: Optional[int] = None
-    cierre: Optional[str] = Field(default=None, description="Cierre del ejercicio, formato DD/MM, por ejemplo 31/10.")
-    tiene_sindicatura: Optional[bool] = Field(default=None, description="True si se incorpora o hay sindicatura; False solo si el texto dice expresamente que se prescinde.")
-    objeto: Optional[str] = Field(default=None, description="Texto del objeto social tal como lo transcribe el aviso.")
-    objeto_modo: Optional[Literal["reemplaza", "agrega"]] = None
-    datos: Optional[DatosPersona] = None
-
-
-class Respuesta(_B):
-    """Lo que devuelve el LLM por cada llamada."""
-    personas_nuevas: list[PersonaNueva] = Field(default_factory=list)
-    operaciones: list[Operacion] = Field(default_factory=list)
-
-
-# ============================================================ registro
-_CAMPOS_PERSONA = ("dni", "cuit", "nationality", "civil_status", "profession", "birth_date", "personal_address")
 _PRIORIDAD = {"constituir": 0, "suscribir": 1}
-
-
-def _clave(op: dict):
-    """Qué identifica a una operación dentro de su aviso, para saber cuál reemplaza una rectificación."""
-    t = op["op"]
-    if t == "ceder":
-        return (t, op.get("de"), op.get("a"))
-    if t in ("designar", "cesar", "ratificar"):
-        return (t, op.get("persona"), (op.get("cargo") or "").lower())
-    if t in ("suscribir", "completar_persona"):
-        return (t, op.get("persona"))
-    return (t,)
 
 
 @dataclass
 class Registro:
     personas: dict = field(default_factory=dict)       # id -> datos de la persona, tal como se declararon
-    ops: list = field(default_factory=list)            # operaciones aceptadas, con ids ya resueltos
+    ops: list = field(default_factory=list)            # operaciones, con ids ya resueltos
     advertencias: list = field(default_factory=list)
     _seq: int = 0
 
-    def _id_de(self, nueva: PersonaNueva) -> str:
-        """Si el DNI o el CUIT ya pertenece a una persona conocida, es la misma; si no, crea una nueva."""
-        for pid, p in self.personas.items():
-            if (nueva.dni and p.get("dni") == nueva.dni) or (nueva.cuit and p.get("cuit") == nueva.cuit):
-                for c in _CAMPOS_PERSONA:
-                    if p.get(c) is None and getattr(nueva, c) is not None:
-                        p[c] = getattr(nueva, c)
-                return pid
-        pid = f"p{len(self.personas) + 1}"
-        self.personas[pid] = {"name": nueva.name, **{c: getattr(nueva, c) for c in _CAMPOS_PERSONA}}
-        return pid
-
-    def agregar(self, respuesta, fechas_publicacion: dict) -> None:
-        """Incorpora la respuesta de una llamada. `fechas_publicacion`: aviso -> fecha de publicación (se usa si el acto no trae fecha)."""
-        resp = respuesta if isinstance(respuesta, Respuesta) else Respuesta.model_validate(respuesta)
-        alias = {n.alias: self._id_de(n) for n in resp.personas_nuevas}
-        for o in resp.operaciones:
-            d = o.model_dump(exclude_none=True)
-            for campo in ("persona", "de", "a"):
-                if campo in d:
-                    d[campo] = alias.get(d[campo], d[campo])
-            d["fecha_efectiva"] = d.get("fecha_acto") or fechas_publicacion.get(d["aviso"]) or ""
-            if d.get("rectifica"):
-                self._rectificar(d)
-            else:
-                d["orden"] = self._seq
-                self._seq += 1
-                self.ops.append(d)
-
-    def _rectificar(self, nueva: dict) -> None:
-        objetivo = nueva["rectifica"]
-        for i, viejo in enumerate(self.ops):
-            if viejo["aviso"] == objetivo and _clave(viejo) == _clave(nueva):
-                if not nueva.get("fecha_acto"):                 # la rectificación no repite la fecha: conserva la original
-                    nueva["fecha_efectiva"] = viejo["fecha_efectiva"]
-                nueva["orden"] = viejo["orden"]
-                nueva["reemplaza_a"] = viejo["aviso"]
-                self.ops[i] = nueva
-                return
-        self.advertencias.append(f"{nueva['aviso']} rectifica {objetivo}, pero no hay una operación equivalente ({nueva['op']}) en ese aviso: se agrega como operación nueva")
-        nueva["orden"] = self._seq
+    def agregar(self, op: dict) -> None:
+        """Suma una operación; `orden` conserva el orden de llegada para desempatar actos de la misma fecha."""
+        op["orden"] = self._seq
         self._seq += 1
-        self.ops.append(nueva)
+        self.ops.append(op)
 
 
-# ============================================================ estado y aplicador
 @dataclass
 class Estado:
     personas: dict
@@ -234,12 +106,8 @@ def _aplicar(est: Estado, op: dict) -> None:
         _ceder(est, op)
     elif t == "designar":
         if _existe(est, op, "persona"):
-            _cargo(est, op, crear_aviso=False)
+            _cargo(est, op)
             _ev(est, op, f"designado {op.get('cargo')}: {_nom(est, op['persona'])}")
-    elif t == "ratificar":
-        if _existe(est, op, "persona"):
-            _cargo(est, op, crear_aviso=True)
-            _ev(est, op, f"ratificado {op.get('cargo')}: {_nom(est, op['persona'])}")
     elif t == "cesar":
         if _existe(est, op, "persona"):
             pid, cargo = op["persona"], (op.get("cargo") or "").lower()
@@ -262,7 +130,7 @@ def _aplicar(est: Estado, op: dict) -> None:
         previo = est.datos.get("objeto", {}).get("valor")
         nuevo = f"{previo} {op['objeto']}" if op.get("objeto_modo") == "agrega" and previo else op["objeto"]
         _poner(est, "objeto", nuevo, op, "objeto social " + ("ampliado" if op.get("objeto_modo") == "agrega" else "reemplazado"))
-    elif t in ("domicilio_especial", "domicilio_real"):   # los emite el traductor del enfoque A; no forman parte del esquema del LLM (enfoque C)
+    elif t in ("domicilio_especial", "domicilio_real"):
         valor = op.get(t)
         if _existe(est, op, "persona") and valor:
             p = est.personas[op["persona"]]
@@ -291,15 +159,7 @@ def _aplicar(est: Estado, op: dict) -> None:
         _ev(est, op, "composición declarada: " + ", ".join(f"{_nom(est, p)} ({q if q is not None else 's/cantidad'})" for p, q in nuevos.items()))
     elif t == "nota":                                   # cambios que no modifican el estado (denominación, transformación...): solo historia
         _ev(est, op, op.get("texto", ""))
-    elif t == "completar_persona":
-        if _existe(est, op, "persona"):
-            p = est.personas[op["persona"]]
-            for c, v in (op.get("datos") or {}).items():
-                if p.get(c) is None:
-                    p[c] = v
-                elif p[c] != v:
-                    est.advertencias.append(f"{av}: {_nom(est, op['persona'])} ya tenía {c}={p[c]!r} y el aviso informa {v!r}; se conserva el primero")
-    # sin_efecto y los tipos incompletos no cambian nada
+    # una operación de un tipo desconocido no cambia nada
 
 
 def _es_directorio(cargo: str) -> bool:
@@ -307,12 +167,10 @@ def _es_directorio(cargo: str) -> bool:
     return "presidente" in c or "director" in c or "administrador" in c
 
 
-def _cargo(est: Estado, op: dict, crear_aviso: bool) -> None:
+def _cargo(est: Estado, op: dict) -> None:
     pid, cargo = op["persona"], op.get("cargo") or ""
     existente = next((c for c in est.cargos if c["persona"] == pid and c["cargo"].lower() == cargo.lower()), None)
     if existente is None:
-        if crear_aviso:
-            est.advertencias.append(f"{op['aviso']}: ratifica a {_nom(est, pid)} como {cargo}, que no figuraba con ese cargo; se lo agregó")
         est.cargos.append({"persona": pid, "cargo": cargo, "caracter": op.get("caracter"),
                            "domicilio_especial": op.get("domicilio_especial"), "fecha_acto": op["fecha_efectiva"], "aviso": op["aviso"]})
     else:
@@ -380,51 +238,6 @@ def reproducir(registro: Registro, hasta: Optional[str] = None) -> Estado:
     _validar(est)
     est.eventos.sort(key=lambda e: e[0])
     return est
-
-
-# ============================================================ vistas
-def vista_compacta(est: Estado) -> str:
-    """El texto que ve el LLM: lo necesario para citar personas por id y distinguir un cambio real de una repetición."""
-    def v(campo):
-        return (est.datos.get(campo) or {}).get("valor")
-
-    def persona(pid, p):
-        return f"{pid} {p['name']} " + (f"DNI {p['dni']}" if p.get("dni") else "(sin DNI)")
-
-    L = ["PERSONAS: " + "; ".join(persona(i, p) for i, p in est.personas.items()) if est.personas else "PERSONAS: (ninguna)"]
-    L.append("CARGOS: " + ("; ".join(f"{c['persona']} {c['cargo']}" + (f" {c['caracter']}" if c.get("caracter") else "") for c in est.cargos) or "(ninguno)"))
-    L.append("SOCIOS: " + ("; ".join(f"{i} [{s['cantidad'] if s['cantidad'] is not None else '?'}]" for i, s in est.socios.items()) or "(ninguno)"))
-    cap = v("capital") or {}
-    cap_txt = "desconocido" if not cap else f"{cap.get('monto')}" + (f" ({cap['cuotas']} cuotas de {cap['valor_nominal']})" if cap.get("cuotas") and cap.get("valor_nominal") else "")
-    L.append(f"SEDE: {v('sede') or 'desconocida'} · CAPITAL: {cap_txt}")
-    sind = {True: "sí", False: "no", None: "desconocida"}[v("sindicatura")]
-    L.append(f"PLAZO: {str(v('plazo_anios')) + ' años' if v('plazo_anios') else 'desconocido'} · CIERRE: {v('cierre') or 'desconocido'} · SINDICATURA: {sind}")
-    obj = est.datos.get("objeto")
-    if obj:
-        txt = obj["valor"] if len(obj["valor"]) <= 80 else obj["valor"][:80] + "…"
-        L.append(f'OBJETO: [ref {obj["aviso"]}] "{txt}"')
-    else:
-        L.append("OBJETO: desconocido")
-    return "\n".join(L)
-
-
-def resumen(est: Estado) -> str:
-    """Estado completo, legible: con todos los datos de las personas y las fechas de acto."""
-    def v(campo):
-        return (est.datos.get(campo) or {}).get("valor")
-
-    def pers(pid):
-        p = est.personas.get(pid, {})
-        return f"{p.get('name', pid)} (DNI {p.get('dni') or 's/d'})"
-    L = [f"constituida {est.fecha_constitucion}", f"sede: {v('sede')}  [acto {(est.datos.get('sede') or {}).get('fecha_acto')}]"]
-    obj = v("objeto") or ""
-    L.append(f"objeto: {obj[:200]}{'...' if len(obj) > 200 else ''}  [acto {(est.datos.get('objeto') or {}).get('fecha_acto')}]")
-    L.append(f"capital: {v('capital')}  plazo: {v('plazo_anios')}  cierre: {v('cierre')}  sindicatura: {v('sindicatura')}")
-    L.append("socios: " + "; ".join(f"{pers(i)} [{s['cantidad']}] acto {s['fecha_acto']}" for i, s in est.socios.items()))
-    L.append("cargos: " + "; ".join(f"{pers(c['persona'])} [{c['cargo']}] acto {c['fecha_acto']}, dom. especial: {c['domicilio_especial'] or est.personas.get(c['persona'], {}).get('special_address')}" for c in est.cargos))
-    L.append("advertencias:")
-    L += [f"  - {x}" for x in est.advertencias] or ["  (ninguna)"]
-    return "\n".join(L)
 
 
 def linea_de_tiempo(est: Estado) -> str:

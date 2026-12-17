@@ -1,7 +1,7 @@
 """Mide cuánto cambia el estado final entre corridas del LLM (las modificaciones se extraen N veces; la constitución y los textos salen de la caché).
 
-    uv run python variabilidad.py                       # todas las empresas con data/<empresa>/smoke/constitucion.json, 3 corridas
-    uv run python variabilidad.py --corridas 5 dos_hache_s_r_l esquina_3_s_a
+    uv run python scripts/variabilidad.py                       # todas las empresas con data/<empresa>/smoke/constitucion.json, 3 corridas
+    uv run python scripts/variabilidad.py --corridas 5 dos_hache_s_r_l esquina_3_s_a
 
 Compara los estados finales campo por campo: sede, objeto, plazo, cierre, sindicatura, capital, titulares (con cantidad), directivos.
 Guarda `data/<empresa>/smoke/var<i>/` por corrida y `data/variabilidad.txt` con el informe.
@@ -13,11 +13,13 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from bora_parser.preprocessing.classifier import detect_document_type
-from bora_parser.preprocessing.cleaner import clean_text
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # para importar `orquestacion` al correr el script
 
-from consolidacion import config, extraer_actos
-from consolidacion.traductor import consolidar
+from bora_parser.preprocessing.classifier import detect_document_type  # noqa: E402
+from bora_parser.preprocessing.cleaner import clean_text               # noqa: E402
+
+from orquestacion import config, extraccion                            # noqa: E402
+from consolidacion.traductor import consolidar                         # noqa: E402
 
 CAMPOS = ("fecha_constitucion", "sede", "objeto", "plazo", "cierre", "sindicatura", "capital", "titulares", "directivos")
 
@@ -44,7 +46,6 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("empresas", nargs="*")
     ap.add_argument("--corridas", type=int, default=3)
-    ap.add_argument("--modelo", default=None)
     a = ap.parse_args()
     empresas = a.empresas or sorted(p.parent.parent.name for p in config.DATA.glob("*/smoke/constitucion.json"))
     informe, inestables, total_campos, costo = [], {}, 0, 0.0
@@ -59,9 +60,11 @@ def main() -> int:
         const = {"aviso": const_id, "fecha": const_t["fecha"], "parsed": json.loads((base / "smoke" / "constitucion.json").read_text(encoding="utf-8"))}
         res = []
         for i in range(1, a.corridas + 1):
-            r = extraer_actos.correr(modifs, base / "smoke", etiqueta=f"var{i}", modelo=a.modelo)
-            costo += r["costo_usd"] or 0
-            _, est = consolidar(const, [{"aviso": t["id"], "fecha": t["fecha"], "resultado": r["resultados"][t["id"]]} for t in modifs])
+            # cada corrida tiene su carpeta: la caché de `extraccion` no mezcla corridas (se mide lo que devuelve el LLM cada vez)
+            regs = [extraccion.extraer(t, emp.replace("_", " ").upper(), "modificacion", base / "smoke" / f"var{i}") for t in modifs]
+            modelo = extraccion.version_actual("modificacion")["modelo"]
+            costo += sum(extraccion.costo(modelo, r["tokens_in"], r["tokens_out"]) or 0 for r in regs)
+            _, est = consolidar(const, [{"aviso": r["aviso"], "fecha": r["fecha"], "resultado": r["resultado"]} for r in regs])
             res.append((resumen_estado(est), len(est.advertencias)))
         informe.append(f"== {emp}  ({len(modifs)} modificaciones, {a.corridas} corridas)")
         for c in CAMPOS:

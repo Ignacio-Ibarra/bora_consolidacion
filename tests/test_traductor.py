@@ -1,5 +1,5 @@
 """Enfoque A: traductor de actos a operaciones, con datos sintéticos."""
-from consolidacion.ops import linea_de_tiempo, resumen
+from consolidacion.reductor import linea_de_tiempo
 from consolidacion.traductor import Identidades, actos_a_ops, consolidar, nombres_compatibles
 
 CONST = {"aviso": "A1", "fecha": "2015-03-10", "parsed": {
@@ -86,7 +86,7 @@ def test_fechas_cierre_y_cargos_se_normalizan():
 
 
 def test_estado_a_una_fecha_y_domicilios_con_historia():
-    from consolidacion.ops import ficha, reproducir
+    from consolidacion.reductor import ficha, reproducir
     const = {**CONST, "parsed": {**CONST["parsed"], "partners": [{"name": "Ana Pérez", "dni": 11111111, "personal_address": "Calle 1, CABA"},
                                                                   {"name": "Luis Gómez", "dni": 22222222}]}}
     mod = {"actos": [{"fecha": "2019-08-12", "designaciones": [{"persona": {"name": "Ana Pérez", "special_address": "Estudio 5, CABA", "personal_address": "Calle 9, CABA"}, "cargo": "gerente"}]},
@@ -113,7 +113,7 @@ def test_domicilio_del_gerente_igual_a_la_sede_es_especial_no_real():
 
 
 def test_directorio_completo_cierra_los_cargos_no_renovados_y_direcciones_equivalentes_no_suman():
-    from consolidacion.ops import misma_direccion
+    from consolidacion.reductor import misma_direccion
     assert misma_direccion("Víctor Martínez 498, CABA", "Victor Martinez 498 CABA")
     assert misma_direccion("Av. Santa Fe 1924 piso 8o depto. 46 - CABA", "Avda. Santa Fe 1924, piso 8° depto. 46- CABA")
     assert not misma_direccion("Lavalle 1634, CABA", "Corrientes 960, CABA")
@@ -169,12 +169,12 @@ def test_objeto_que_amplia_se_agrega_y_el_directorio_completo_no_duplica_ceses()
 
 
 def test_direcciones_con_puntos_en_caba_son_la_misma():
-    from consolidacion.ops import misma_direccion
+    from consolidacion.reductor import misma_direccion
     assert misma_direccion("25 de Mayo 277 piso 12o CABA", "25 de mayo 277, piso 12°, C.A.B.A.")
 
 
 def test_cargo_con_caracter_y_direcciones_con_abreviaturas():
-    from consolidacion.ops import misma_direccion
+    from consolidacion.reductor import misma_direccion
     from consolidacion.traductor import _cargo_norm
     assert _cargo_norm("Director", "suplente") == _cargo_norm("Director Suplente") == _cargo_norm("Directora Suplente") == "director suplente"
     assert _cargo_norm("Presidente", "titular") == "presidente" and _cargo_norm("Director", "titular") == "director titular"

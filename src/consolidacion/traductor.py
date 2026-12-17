@@ -1,17 +1,17 @@
-"""Enfoque A: traduce los ACTOS de cada aviso (modelo `actos.py`) a OPERACIONES (`ops.py`) y resuelve la identidad de las personas.
+"""Traductor: de lo que parseó `bora_parser` a OPERACIONES para el reductor (`reductor.py`), resolviendo la identidad de las personas.
 
-Es determinístico y no usa LLM. Después se aplica `ops.reproducir(registro)` como en el enfoque C: ordena por fecha de acto y arma el estado.
+Es determinístico y no usa LLM ni red. Trabaja sobre dicts, sin importar `bora_parser`: el contrato es la forma de sus resultados.
 
 - `Identidades`: decide si "Julio Fernando Sosa" y "Julio Fernando Sosa Buera" son la misma persona (DNI/CUIT, y si no, el nombre).
-- `constitucion_a_ops`: la constitución ya parseada (forma de `ParsedDataContratoSRL` / `ParsedDataConstSA`, como dict) -> constituir, suscribir, designar.
-- `actos_a_ops`: una `Modificacion` (como dict) -> operaciones, aviso por aviso.
-- `consolidar`: arma el `Registro` con todo y devuelve (registro, estado).
+- `constitucion_a_ops`: la constitución ya parseada (el dump de `ParsedDataContratoSRL`, `ParsedDataConstSA` o `ParsedDataConstSAS`) -> constituir, suscribir, designar.
+- `actos_a_ops`: el resultado de una modificación (el dump de `ParsedDataModificacion`, sin nulos) -> operaciones, aviso por aviso.
+- `consolidar(constitucion, modificaciones)`: arma el `Registro` con todo y devuelve (registro, estado).
 """
 import re
 import unicodedata
 from typing import Optional
 
-from .ops import Estado, Registro, _es_directorio, misma_direccion, reproducir
+from .reductor import Estado, Registro, _es_directorio, misma_direccion, reproducir
 
 
 # ============================================================ identidad de personas
@@ -276,7 +276,5 @@ def consolidar(constitucion: Optional[dict], modificaciones: list[dict]) -> tupl
     for fecha, _, ops in todas:
         for o in ops:
             o["fecha_efectiva"] = o.get("fecha_acto") or fecha
-            o["orden"] = reg._seq
-            reg._seq += 1
-            reg.ops.append(o)
+            reg.agregar(o)
     return reg, reproducir(reg)

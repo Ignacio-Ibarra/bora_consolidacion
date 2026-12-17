@@ -1,18 +1,9 @@
 [project]
 name = "bora-consolidacion"
 version = "0.1.0"
-description = "Laboratorio: historia de avisos de una sociedad (bora_historia) -> texto (bora_extractor) -> estado consolidado con un LLM."
+description = "Estado de una sociedad (y su estado a una fecha) a partir de avisos del BORA ya parseados: traductor de actos a operaciones y reductor. Determinístico, sin LLM ni red."
 requires-python = ">=3.10"
-dependencies = [
-    "openai",
-    "httpx",
-    "pydantic>=2.0",
-    "python-dotenv",
-    "ipykernel",
-    "bora-historia",
-    "bora-extractor",
-    "bora-parser",
-]
+dependencies = []
 
 [build-system]
 requires = ["hatchling"]
@@ -22,11 +13,21 @@ build-backend = "hatchling.build"
 packages = ["src/consolidacion"]
 
 [tool.uv.sources]
-bora-historia = { path = "../bora_historia", editable = true }
-bora-extractor = { path = "../bora_extractor", editable = true }
-bora-parser = { path = "../bora_parser", editable = true }
+bora-historia = { git = "https://github.com/Ignacio-Ibarra/bora_historia" }
+bora-extractor = { git = "https://github.com/Ignacio-ibarra/bora_extractor" }
+bora-parser = { git = "https://github.com/Ignacio-ibarra/bora_parser" }
 
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
 ]
+# Flujo real de laboratorio (scripts/): historia -> router -> textos -> parser -> consolidar. Gasta tokens y pega contra el BORA.
+orquestacion = [
+    "bora-historia",
+    "bora-extractor",
+    "bora-parser",
+    "python-dotenv",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
