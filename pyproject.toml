@@ -11,6 +11,7 @@ dependencies = [
     "ipykernel",
     "bora-historia",
     "bora-extractor",
+    "bora-parser",
 ]
 
 [build-system]
@@ -23,6 +24,7 @@ packages = ["src/consolidacion"]
 [tool.uv.sources]
 bora-historia = { path = "../bora_historia", editable = true }
 bora-extractor = { path = "../bora_extractor", editable = true }
+bora-parser = { path = "../bora_parser", editable = true }
 
 [dependency-groups]
 dev = [

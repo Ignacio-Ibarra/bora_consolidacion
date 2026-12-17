@@ -1,0 +1,271 @@
+"""Enfoque A: traduce los ACTOS de cada aviso (modelo `actos.py`) a OPERACIONES (`ops.py`) y resuelve la identidad de las personas.
+
+Es determinístico y no usa LLM. Después se aplica `ops.reproducir(registro)` como en el enfoque C: ordena por fecha de acto y arma el estado.
+
+- `Identidades`: decide si "Julio Fernando Sosa" y "Julio Fernando Sosa Buera" son la misma persona (DNI/CUIT, y si no, el nombre).
+- `constitucion_a_ops`: la constitución ya parseada (forma de `ParsedDataContratoSRL` / `ParsedDataConstSA`, como dict) -> constituir, suscribir, designar.
+- `actos_a_ops`: una `Modificacion` (como dict) -> operaciones, aviso por aviso.
+- `consolidar`: arma el `Registro` con todo y devuelve (registro, estado).
+"""
+import re
+import unicodedata
+from typing import Optional
+
+from .ops import Estado, Registro, reproducir
+
+
+# ============================================================ identidad de personas
+def _tokens(nombre: str) -> list[str]:
+    s = unicodedata.normalize("NFKD", nombre or "").encode("ascii", "ignore").decode().lower()
+    return [t for t in re.sub(r"[^a-z0-9 ]", " ", s).split() if t not in ("de", "del", "la", "los", "y")]
+
+
+def _dni_de_cuit(cuit: Optional[int]) -> Optional[int]:
+    """Un CUIT de persona humana es 2 dígitos + DNI (8) + verificador."""
+    s = str(cuit or "")
+    return int(s[2:-1]) if len(s) == 11 and s[:2] in ("20", "23", "24", "27") else None
+
+
+def nombres_compatibles(a: str, b: str) -> bool:
+    """Los tokens del nombre más corto están todos en el más largo (sin importar el orden); una inicial ('Jorge A') vale por cualquier
+    palabra que empiece igual. El más corto debe tener al menos 2 palabras."""
+    ta, tb = _tokens(a), _tokens(b)
+    corto, largo = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    if len(corto) < 2:
+        return False
+    libres = list(largo)
+    for t in sorted(corto, key=len, reverse=True):              # primero las palabras completas, después las iniciales
+        for i, u in enumerate(libres):
+            if u == t or (len(t) == 1 and u.startswith(t)):
+                del libres[i]
+                break
+        else:
+            return False
+    return True
+
+
+class Identidades:
+    """Registro de personas: `resolver` devuelve el id (p1, p2...) de una persona nombrada en un aviso, creándola si no se conocía."""
+
+    def __init__(self, personas: Optional[dict] = None):
+        self.personas = personas if personas is not None else {}
+        self.advertencias: list[str] = []
+        self._memo: dict = {}                                     # (aviso, nombre, dni, cuit) -> id: la misma mención se resuelve una sola vez
+
+    def _dnis(self, p: dict) -> set:
+        return {x for x in (p.get("dni"), _dni_de_cuit(p.get("cuit"))) if x}
+
+    def resolver(self, persona: dict, aviso: str = "") -> str:
+        nombre, dni, cuit = persona["name"], persona.get("dni"), persona.get("cuit")
+        clave = (aviso, nombre, dni, cuit)
+        if clave not in self._memo:
+            self._memo[clave] = self._resolver(persona, aviso)
+        return self._memo[clave]
+
+    def _resolver(self, persona: dict, aviso: str) -> str:
+        nombre, dni, cuit = persona["name"], persona.get("dni"), persona.get("cuit")
+        mios = self._dnis(persona)
+        for pid, p in self.personas.items():                      # 1. mismo DNI o CUIT
+            if (mios & self._dnis(p)) or (cuit and p.get("cuit") == cuit):
+                return self._completar(pid, persona)
+        candidatos = []                                          # 2. por nombre, salvo que los documentos digan que son distintos
+        for pid, p in self.personas.items():
+            if mios and self._dnis(p) and not (mios & self._dnis(p)):
+                continue
+            if p.get("ambigua"):                                 # una mención dudosa no sirve para identificar a otras
+                continue
+            if sorted(_tokens(nombre)) == sorted(_tokens(p["name"])):
+                candidatos = [pid]                                # nombre idéntico: gana sobre los parecidos
+                break
+            if nombres_compatibles(nombre, p["name"]):
+                candidatos.append(pid)
+        if len(candidatos) == 1:
+            return self._completar(candidatos[0], persona)
+        if len(candidatos) > 1:
+            self.advertencias.append(f"{aviso}: '{nombre}' podría ser {', '.join(self.personas[c]['name'] for c in candidatos)}; se la trata como una persona nueva")
+        pid = f"p{len(self.personas) + 1}"
+        self.personas[pid] = {"name": nombre, "dni": dni, "cuit": cuit}        # los domicilios van por operaciones, con su fecha
+        if len(candidatos) > 1:
+            self.personas[pid]["ambigua"] = True
+        return pid
+
+    def _completar(self, pid: str, persona: dict) -> str:
+        p = self.personas[pid]
+        if len(_tokens(persona["name"])) > len(_tokens(p["name"])):     # se queda con el nombre más completo
+            p["name"] = persona["name"]
+        for c in ("dni", "cuit"):
+            if p.get(c) is None and persona.get(c) is not None:
+                p[c] = persona[c]
+        return pid
+
+
+# ============================================================ traducción
+_MESES = {m: f"{i:02d}" for i, m in enumerate(
+    ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"], 1)}
+
+
+def _iso(fecha: Optional[str]) -> Optional[str]:
+    """bora_parser devuelve fechas como DD/MM/YYYY; el reductor ordena por texto, así que van en ISO."""
+    m = re.fullmatch(r"\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\s*", fecha or "")
+    return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else fecha
+
+
+def _cierre(c: Optional[str]) -> Optional[str]:
+    """'30 de abril', '30.11', '31-12' -> 'DD/MM'."""
+    c = (c or "").strip().lower()
+    m = re.fullmatch(r"(\d{1,2})\s+de\s+([a-záéíóú]+)", c)
+    if m and m.group(2) in _MESES:
+        return f"{int(m.group(1)):02d}/{_MESES[m.group(2)]}"
+    m = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})", c)
+    return f"{int(m.group(1)):02d}/{int(m.group(2)):02d}" if m else (c or None)
+
+
+def _cargo_norm(c: Optional[str]) -> Optional[str]:
+    """'Socio Gerente', 'GERENCIA', 'gerente' -> 'gerente' (así el cese encuentra el cargo que se designó)."""
+    if not c:
+        return None
+    t = [{"gerencia": "gerente", "presidencia": "presidente", "vicepresidencia": "vicepresidente"}.get(x, x) for x in _tokens(c) if x != "socio"]
+    return " ".join(t) or None
+
+
+def _op(op: str, aviso: str, fecha: Optional[str], **campos) -> dict:
+    d = {"op": op, "aviso": aviso, **{k: v for k, v in campos.items() if v is not None}}
+    if fecha:
+        d["fecha_acto"] = fecha
+    return d
+
+
+def _misma_direccion(a: Optional[str], b: Optional[str]) -> bool:
+    A, B = set(_tokens(a or "")), set(_tokens(b or ""))
+    return bool(A and B) and len(A & B) / min(len(A), len(B)) >= 0.8
+
+
+def _dom_real(persona: dict, pid: str, aviso: str, fecha: Optional[str]) -> list[dict]:
+    d = persona.get("personal_address") or persona.get("legal_address")
+    return [_op("domicilio_real", aviso, fecha, persona=pid, domicilio_real=d)] if d else []
+
+
+def constitucion_a_ops(aviso: str, fecha_publicacion: str, parsed: dict, ident: Identidades) -> list[dict]:
+    """`parsed`: dict con la forma de ParsedDataContratoSRL o ParsedDataConstSA."""
+    f = _iso(parsed.get("incorporation_date"))
+    cap = parsed.get("capital") or {}
+    capital = {"monto": cap.get("total_amount") or parsed.get("capital_amount"), "cuotas": cap.get("total_cuotas") or cap.get("total_shares"),
+               "valor_nominal": cap.get("cuota_nominal_value") or cap.get("share_nominal_value")}
+    capital = {k: v for k, v in capital.items() if v is not None}
+    ops = [_op("constituir", aviso, f, sede=parsed.get("company_address"), capital=capital or None, objeto=parsed.get("corporate_purpose"),
+               plazo_anios=parsed.get("duration_years"), cierre=_cierre(parsed.get("fiscal_year_close")), tiene_sindicatura=parsed.get("has_sindicatura", parsed.get("has_fiscalizacion")))]
+    for s in parsed.get("partners") or []:
+        pid = ident.resolver(s, aviso)
+        ops.append(_op("suscribir", aviso, f, persona=pid, cantidad=s.get("cuotas") if "cuotas" in s else s.get("shares")))
+        ops += _dom_real(s, pid, aviso, f)
+    for g in (parsed.get("gerentes") or []) + (parsed.get("directors") or []) + (parsed.get("administrators") or []):
+        pid = ident.resolver(g, aviso)
+        if _misma_direccion(g.get("personal_address"), parsed.get("company_address")):
+            # el parser pone el domicilio especial del gerente ("en la sede social") en personal_address: es especial, no real
+            ops.append(_op("domicilio_especial", aviso, f, persona=pid, domicilio_especial=g["personal_address"]))
+        else:
+            ops += _dom_real(g, pid, aviso, f)
+        if "gerentes" in parsed:                                  # SRL: role = titular/suplente
+            ops.append(_op("designar", aviso, f, persona=pid, cargo="gerente", caracter=g.get("role") if g.get("role") in ("titular", "suplente") else None))
+        else:                                                     # SA: directors (role = presidente, director...); SAS: administrators
+            ops.append(_op("designar", aviso, f, persona=pid, cargo=_cargo_norm(g.get("role")) or ("administrador" if "administrators" in parsed else "director")))
+    return ops
+
+
+def _misma_cargo(a: Optional[str], b: Optional[str]) -> bool:
+    return not a or not b or _tokens(a) == _tokens(b)
+
+
+def _cesiones(c: dict, aviso: str, fecha: Optional[str], ident: Identidades) -> list[dict]:
+    ceds = [(ident.resolver(x["persona"], aviso), x.get("cantidad")) for x in c.get("cedentes") or []]
+    recs = [(ident.resolver(x["persona"], aviso), x.get("cantidad")) for x in c.get("cesionarios") or []]
+    total = c.get("cantidad_total")
+    ops = []
+
+    if len(ceds) == 1 and len(recs) >= 1:
+        (de, qc), uno = ceds[0], len(recs) == 1
+        for a, qr in recs:
+            q = qr if qr is not None else (qc if uno and qc is not None else (total if uno else None))
+            ops.append(_op("ceder", aviso, fecha, de=de, a=a, cantidad=q))
+    elif len(recs) == 1 and len(ceds) > 1:
+        a = recs[0][0]
+        for de, qc in ceds:
+            ops.append(_op("ceder", aviso, fecha, de=de, a=a, cantidad=qc))
+    elif ceds and recs:                                        # varias partes a cada lado: el texto no dice quién le cede a quién
+        for de, _ in ceds:
+            for a, _ in recs:
+                ops.append(_op("ceder", aviso, fecha, de=de, a=a))
+    return ops
+
+
+def actos_a_ops(aviso: str, fecha_publicacion: str, modificacion: dict, ident: Identidades) -> list[dict]:
+    """`modificacion`: dict con la forma de `actos.Modificacion`. Devuelve operaciones con ids de persona ya resueltos."""
+    ops = []
+    for a in modificacion.get("actos") or []:
+        f = _iso(a.get("fecha"))
+
+        def dom(persona, pid):
+            if persona.get("special_address"):
+                ops.append(_op("domicilio_especial", aviso, f, persona=pid, domicilio_especial=persona["special_address"]))
+            ops.extend(_dom_real(persona, pid, aviso, f))
+
+        desig = [(d, ident.resolver(d["persona"], aviso)) for d in a.get("designaciones") or []]
+        for c in a.get("ceses") or []:
+            pid = ident.resolver(c["persona"], aviso)
+            if any(p == pid and _misma_cargo(c.get("cargo"), d.get("cargo")) for d, p in desig):
+                dom(c["persona"], pid)                           # renovación: cesa y se designa en el mismo acto, la designación gana
+                continue
+            ops.append(_op("cesar", aviso, f, persona=pid, cargo=_cargo_norm(c.get("cargo")), caracter=c.get("caracter")))
+            dom(c["persona"], pid)
+        for d, pid in desig:
+            ops.append(_op("designar", aviso, f, persona=pid, cargo=_cargo_norm(d.get("cargo")), caracter=d.get("caracter")))
+            dom(d["persona"], pid)
+        for c in a.get("cesiones") or []:
+            ops += _cesiones(c, aviso, f, ident)
+            for x in (c.get("cedentes") or []) + (c.get("cesionarios") or []):
+                dom(x["persona"], ident.resolver(x["persona"], aviso))
+        if a.get("capital") and a["capital"].get("capital_nuevo") is not None:
+            ops.append(_op("cambiar_capital", aviso, f, capital={"monto": a["capital"]["capital_nuevo"]}))
+        if a.get("sede"):
+            ops.append(_op("cambiar_sede", aviso, f, sede=a["sede"]["sede_nueva"]))
+        if a.get("objeto"):
+            ops.append(_op("cambiar_objeto", aviso, f, objeto=a["objeto"]["objeto_nuevo"], objeto_modo="reemplaza"))
+        if a.get("plazo"):
+            p = a["plazo"]
+            if p.get("anios"):
+                ops.append(_op("cambiar_plazo", aviso, f, plazo_anios=p["anios"]))
+            else:
+                ops.append(_op("nota", aviso, f, texto=f"plazo: {p.get('plazo_nuevo')}"))
+        if a.get("cierre_ejercicio"):
+            ops.append(_op("cambiar_cierre", aviso, f, cierre=_cierre(a["cierre_ejercicio"]["cierre"])))
+        if a.get("sindicatura"):
+            ops.append(_op("cambiar_sindicatura", aviso, f, tiene_sindicatura=a["sindicatura"]["tiene_sindicatura"]))
+        if a.get("denominacion_cambio"):
+            ops.append(_op("nota", aviso, f, texto=f"nueva denominación: {a['denominacion_cambio']['denominacion_nueva']}"))
+        if a.get("transformacion"):
+            ops.append(_op("nota", aviso, f, texto=f"transformación a {a['transformacion']['tipo_nuevo']}"))
+        if a.get("jurisdiccion"):
+            ops.append(_op("nota", aviso, f, texto=f"jurisdicción: {a['jurisdiccion']['destino_u_origen']}"))
+        if a.get("subsanacion"):
+            ops.append(_op("nota", aviso, f, texto="subsanación de la sociedad"))
+    return ops
+
+
+def consolidar(constitucion: Optional[dict], modificaciones: list[dict]) -> tuple[Registro, Estado]:
+    """`constitucion`: {"aviso", "fecha", "parsed"} o None. `modificaciones`: [{"aviso", "fecha", "resultado"}] con `resultado` = dict de `Modificacion`.
+
+    Las personas se resuelven en orden cronológico de publicación, y los actos se aplican por fecha de acto."""
+    ident = Identidades()
+    todas = []
+    if constitucion:
+        todas.append((constitucion["fecha"], 0, constitucion_a_ops(constitucion["aviso"], constitucion["fecha"], constitucion["parsed"], ident)))
+    for m in sorted(modificaciones, key=lambda m: (m["fecha"], m["aviso"])):
+        todas.append((m["fecha"], 1, actos_a_ops(m["aviso"], m["fecha"], m["resultado"], ident)))
+    reg = Registro(personas=ident.personas, advertencias=ident.advertencias)
+    for fecha, _, ops in todas:
+        for o in ops:
+            o["fecha_efectiva"] = o.get("fecha_acto") or fecha
+            o["orden"] = reg._seq
+            reg._seq += 1
+            reg.ops.append(o)
+    return reg, reproducir(reg)

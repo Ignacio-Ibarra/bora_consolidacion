@@ -243,6 +243,17 @@ def _aplicar(est: Estado, op: dict) -> None:
         previo = est.datos.get("objeto", {}).get("valor")
         nuevo = f"{previo} {op['objeto']}" if op.get("objeto_modo") == "agrega" and previo else op["objeto"]
         _poner(est, "objeto", nuevo, op, "objeto social " + ("ampliado" if op.get("objeto_modo") == "agrega" else "reemplazado"))
+    elif t in ("domicilio_especial", "domicilio_real"):   # los emite el traductor del enfoque A; no forman parte del esquema del LLM (enfoque C)
+        valor = op.get(t)
+        if _existe(est, op, "persona") and valor:
+            p = est.personas[op["persona"]]
+            hist = p.setdefault("domicilios_especiales" if t == "domicilio_especial" else "domicilios_reales", [])
+            if not hist or hist[-1]["valor"] != valor:                       # solo si cambia: un aviso repetido no suma
+                hist.append({"valor": valor, "fecha_acto": f, "aviso": av})
+                _ev(est, op, f"{'domicilio especial' if t == 'domicilio_especial' else 'domicilio real'} de {_nom(est, op['persona'])}: {valor}")
+            p["special_address" if t == "domicilio_especial" else "personal_address"] = valor
+    elif t == "nota":                                   # cambios que no modifican el estado (denominación, transformación...): solo historia
+        _ev(est, op, op.get("texto", ""))
     elif t == "completar_persona":
         if _existe(est, op, "persona"):
             p = est.personas[op["persona"]]
@@ -316,10 +327,13 @@ def _validar(est: Estado) -> None:
             est.advertencias.append(f"las tenencias suman {suma} y el capital tiene {cap['cuotas']} cuotas o acciones")
 
 
-def reproducir(registro: Registro) -> Estado:
-    """Reconstruye el estado desde cero, aplicando las operaciones por fecha de acto (y, a igual fecha, en el orden en que llegaron)."""
+def reproducir(registro: Registro, hasta: Optional[str] = None) -> Estado:
+    """Reconstruye el estado desde cero, aplicando las operaciones por fecha de acto (y, a igual fecha, en el orden en que llegaron).
+
+    `hasta` (YYYY-MM-DD): el estado a esa fecha, con los actos hasta ese día inclusive."""
     est = Estado(personas={k: dict(v) for k, v in registro.personas.items()}, advertencias=list(registro.advertencias))
-    for op in sorted(registro.ops, key=lambda o: (o["fecha_efectiva"], _PRIORIDAD.get(o["op"], 2), o["orden"])):
+    ops = [o for o in registro.ops if not hasta or o["fecha_efectiva"] <= hasta]
+    for op in sorted(ops, key=lambda o: (o["fecha_efectiva"], _PRIORIDAD.get(o["op"], 2), o["orden"])):
         _aplicar(est, op)
     _validar(est)
     est.eventos.sort(key=lambda e: e[0])
@@ -365,7 +379,7 @@ def resumen(est: Estado) -> str:
     L.append(f"objeto: {obj[:200]}{'...' if len(obj) > 200 else ''}  [acto {(est.datos.get('objeto') or {}).get('fecha_acto')}]")
     L.append(f"capital: {v('capital')}  plazo: {v('plazo_anios')}  cierre: {v('cierre')}  sindicatura: {v('sindicatura')}")
     L.append("socios: " + "; ".join(f"{pers(i)} [{s['cantidad']}] acto {s['fecha_acto']}" for i, s in est.socios.items()))
-    L.append("cargos: " + "; ".join(f"{pers(c['persona'])} [{c['cargo']}] acto {c['fecha_acto']}, dom. especial: {c['domicilio_especial']}" for c in est.cargos))
+    L.append("cargos: " + "; ".join(f"{pers(c['persona'])} [{c['cargo']}] acto {c['fecha_acto']}, dom. especial: {c['domicilio_especial'] or est.personas.get(c['persona'], {}).get('special_address')}" for c in est.cargos))
     L.append("advertencias:")
     L += [f"  - {x}" for x in est.advertencias] or ["  (ninguna)"]
     return "\n".join(L)
@@ -374,3 +388,25 @@ def resumen(est: Estado) -> str:
 def linea_de_tiempo(est: Estado) -> str:
     """La historia por fecha de acto (no de publicación)."""
     return "\n".join(f"{f}  {texto}  ({aviso})" for f, aviso, texto in est.eventos if texto)
+
+
+def ficha(est: Estado) -> str:
+    """Lo que se quiere saber de la empresa: constitución, sede, objeto, titulares y directivos con documento y domicilios."""
+    def v(campo):
+        return (est.datos.get(campo) or {}).get("valor")
+
+    def quien(pid):
+        p = est.personas.get(pid, {})
+        doc = " · ".join(x for x in (f"DNI {p['dni']}" if p.get("dni") else "", f"CUIT {p['cuit']}" if p.get("cuit") else "") if x) or "sin documento"
+        reales = [d["valor"] for d in p.get("domicilios_reales", [])]
+        esp = [d["valor"] for d in p.get("domicilios_especiales", [])]
+        dom = "; ".join(x for x in (("real: " + " | ".join(reales)) if reales else "", ("especial: " + " | ".join(esp)) if esp else "") if x) or "sin domicilio"
+        return f"{p.get('name', pid)} ({doc}) — {dom}"
+
+    L = [f"Constituida: {est.fecha_constitucion}", f"Sede: {v('sede')}", f"Objeto: {v('objeto')}", "", "TITULARES:"]
+    L += [f"  - {quien(i)} — tenencia: {s['cantidad'] if s.get('cantidad') is not None else 'desconocida'}" for i, s in est.socios.items()] or ["  (ninguno conocido)"]
+    L += ["", "DIRECTIVOS:"]
+    L += [f"  - {c['cargo']}: {quien(c['persona'])}" for c in est.cargos] or ["  (ninguno conocido)"]
+    if est.advertencias:
+        L += ["", "ADVERTENCIAS:"] + [f"  - {x}" for x in est.advertencias]
+    return "\n".join(L)

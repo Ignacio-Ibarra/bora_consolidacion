@@ -1,0 +1,112 @@
+"""Enfoque A: traductor de actos a operaciones, con datos sintéticos."""
+from consolidacion.ops import linea_de_tiempo, resumen
+from consolidacion.traductor import Identidades, actos_a_ops, consolidar, nombres_compatibles
+
+CONST = {"aviso": "A1", "fecha": "2015-03-10", "parsed": {
+    "incorporation_date": "2015-03-05",
+    "partners": [{"name": "Ana Pérez", "dni": 11111111, "cuotas": 500}, {"name": "Luis Gómez", "dni": 22222222, "cuotas": 500}],
+    "gerentes": [{"name": "Ana Pérez", "dni": 11111111, "role": "titular"}],
+    "capital": {"total_amount": 10000, "total_cuotas": 1000, "cuota_nominal_value": 10},
+    "company_address": "Mariano Acha 3246, CABA", "duration_years": 99, "fiscal_year_close": "30/04", "corporate_purpose": "Venta de ópticas"}}
+
+MOD2 = {"actos": [{"fecha": "2019-08-12",
+                   "cesiones": [{"cedentes": [{"persona": {"name": "LUIS GÓMEZ"}, "cantidad": 200}], "cesionarios": [{"persona": {"name": "Pedro Ruiz", "dni": 33333333}}]}],
+                   "ceses": [{"persona": {"name": "Ana Pérez"}}],
+                   "designaciones": [{"persona": {"name": "Pedro Ruiz", "dni": 33333333, "special_address": "Av. Corrientes 1234 piso 3, CABA"}, "cargo": "gerente"}],
+                   "sede": {"sede_nueva": "Av. Corrientes 1234, piso 3, CABA"}}]}
+MOD3 = {"actos": [{"fecha": "2021-02-01", "capital": {"capital_nuevo": 50000}, "plazo": {"anios": 50, "plazo_nuevo": "cincuenta años"},
+                   "sindicatura": {"tiene_sindicatura": False}}]}
+
+
+def test_nombres_compatibles():
+    assert nombres_compatibles("Julio Fernando Sosa", "Julio Fernando Sosa Buera")
+    assert nombres_compatibles("Jorge A Martinez", "MARTÍNEZ, Jorge Alberto")
+    assert not nombres_compatibles("Juan Pérez", "Juan Gómez")
+    assert not nombres_compatibles("Sosa", "Julio Sosa")            # un solo token no alcanza
+
+
+def test_identidad_por_dni_y_cuit_y_nombre_ambiguo():
+    i = Identidades()
+    a = i.resolver({"name": "Ana Pérez", "dni": 11111111}, "A1")
+    assert i.resolver({"name": "A. Perez Ana", "cuit": 27111111116}, "A2") == a          # el CUIT trae el DNI
+    b = i.resolver({"name": "Juan Francisco Politi"}, "A3")
+    c = i.resolver({"name": "Juan Ignacio Politi"}, "A3")
+    assert b != c
+    d = i.resolver({"name": "Juan Politi"}, "A4")                                         # compatible con ambos
+    assert d not in (b, c) and any("podría ser" in x for x in i.advertencias)
+    e = i.resolver({"name": "Juan Politi"}, "A4")
+    assert e == d                                                                         # la misma mención no crea otra persona
+    assert i.resolver({"name": "Juan Ignacio Politi", "dni": 1}, "A5") == c
+    assert i.resolver({"name": "Juan Ignacio Politi", "dni": 2}, "A6") not in (c,)       # documentos distintos: otra persona
+
+
+def test_consolidacion_completa():
+    reg, est = consolidar(CONST, [{"aviso": "A3", "fecha": "2021-02-05", "resultado": MOD3}, {"aviso": "A2", "fecha": "2019-08-20", "resultado": MOD2}])
+    nombre = lambda pid: est.personas[pid]["name"]
+    assert {nombre(p): s["cantidad"] for p, s in est.socios.items()} == {"Ana Pérez": 500, "Luis Gómez": 300, "Pedro Ruiz": 200}   # Luis cedió una parte y sigue siendo titular
+    assert [(nombre(c["persona"]), c["cargo"]) for c in est.cargos] == [("Pedro Ruiz", "gerente")]
+    assert est.datos["sede"]["valor"] == "Av. Corrientes 1234, piso 3, CABA"
+    assert est.datos["capital"]["valor"] == {"monto": 50000} and est.datos["plazo_anios"]["valor"] == 50 and est.datos["sindicatura"]["valor"] is False
+    assert est.datos["cierre"]["valor"] == "30/04" and est.datos["objeto"]["valor"] == "Venta de ópticas"
+    pedro = next(p for p in est.personas.values() if p["name"] == "Pedro Ruiz")
+    assert pedro["special_address"] == "Av. Corrientes 1234 piso 3, CABA"
+    assert [e[0] for e in est.eventos] == sorted(e[0] for e in est.eventos)
+
+
+def test_renovacion_la_designacion_gana_sobre_el_cese():
+    ident = Identidades()
+    ops = actos_a_ops("A9", "2025-08-01", {"actos": [{"fecha": "2025-07-29",
+                      "ceses": [{"persona": {"name": "Lucas Conti"}}], "designaciones": [{"persona": {"name": "Lucas Conti"}, "cargo": "gerente"}]}]}, ident)
+    assert [o["op"] for o in ops] == ["designar"]
+
+
+def test_cesion_varias_partes_sin_reparto_queda_sin_cantidad():
+    ident = Identidades()
+    ops = actos_a_ops("A9", "2016-11-10", {"actos": [{"fecha": "2016-11-07", "cesiones": [{
+        "cedentes": [{"persona": {"name": "Pablo Rojas"}}, {"persona": {"name": "Oscar Ponzo"}}],
+        "cesionarios": [{"persona": {"name": "Fernanda Silva"}}, {"persona": {"name": "Alejandro Romeo"}}], "cantidad_total": 1000}]}]}, ident)
+    assert len(ops) == 4 and all(o["op"] == "ceder" and "cantidad" not in o for o in ops)
+
+
+def test_cesion_un_cedente_varios_cesionarios_y_varios_cedentes_un_cesionario():
+    ident = Identidades()
+    ops = actos_a_ops("A9", "2022-08-10", {"actos": [{"fecha": "2022-08-09", "cesiones": [
+        {"cedentes": [{"persona": {"name": "Guido Stefani"}, "cantidad": 100}, {"persona": {"name": "Gaston Stefani"}, "cantidad": 92}],
+         "cesionarios": [{"persona": {"name": "Gustavo Divita"}}], "cantidad_total": 192},
+        {"cedentes": [{"persona": {"name": "Elba Silva"}}], "cesionarios": [{"persona": {"name": "Agustin Cantero"}}], "cantidad_total": 300}]}]}, ident)
+    assert [o["cantidad"] for o in ops] == [100, 92, 300]
+
+
+def test_fechas_cierre_y_cargos_se_normalizan():
+    from consolidacion.traductor import _cargo_norm, _cierre, _iso
+    assert _iso("12/05/2011") == "2011-05-12" and _iso("2011-05-12") == "2011-05-12" and _iso(None) is None
+    assert _cierre("30 de abril") == "30/04" and _cierre("30.11") == "30/11" and _cierre("31/12") == "31/12"
+    assert _cargo_norm("Socio Gerente") == _cargo_norm("GERENCIA") == _cargo_norm("gerente") == "gerente"
+    assert _cargo_norm("Director Titular") == "director titular"
+
+
+def test_estado_a_una_fecha_y_domicilios_con_historia():
+    from consolidacion.ops import ficha, reproducir
+    const = {**CONST, "parsed": {**CONST["parsed"], "partners": [{"name": "Ana Pérez", "dni": 11111111, "personal_address": "Calle 1, CABA"},
+                                                                  {"name": "Luis Gómez", "dni": 22222222}]}}
+    mod = {"actos": [{"fecha": "2019-08-12", "designaciones": [{"persona": {"name": "Ana Pérez", "special_address": "Estudio 5, CABA", "personal_address": "Calle 9, CABA"}, "cargo": "gerente"}]},
+                     {"fecha": "2021-01-01", "designaciones": [{"persona": {"name": "Ana Pérez", "special_address": "Estudio 7, CABA"}, "cargo": "gerente"}]}]}
+    reg, est = consolidar(const, [{"aviso": "A2", "fecha": "2021-02-01", "resultado": mod}])
+    ana = next(p for p in est.personas.values() if p["name"] == "Ana Pérez")
+    assert [d["valor"] for d in ana["domicilios_reales"]] == ["Calle 1, CABA", "Calle 9, CABA"] and ana["special_address"] == "Estudio 7, CABA"
+    a2020 = reproducir(reg, hasta="2020-01-01")
+    ana20 = next(p for p in a2020.personas.values() if p["name"] == "Ana Pérez")
+    assert ana20["special_address"] == "Estudio 5, CABA" and ana20["personal_address"] == "Calle 9, CABA"
+    assert reproducir(reg, hasta="2016-01-01").cargos and len(reproducir(reg, hasta="2016-01-01").personas) == 2
+    assert "DNI 11111111" in ficha(a2020) and "especial: Estudio 5, CABA" in ficha(a2020)
+
+
+def test_domicilio_del_gerente_igual_a_la_sede_es_especial_no_real():
+    const = {"aviso": "A1", "fecha": "2016-07-26", "parsed": {
+        "incorporation_date": "18/07/2016", "company_address": "Calle Larga 559, Piso 4, Of 401, CABA",
+        "partners": [{"name": "Ana Pérez", "dni": 11111111, "personal_address": "Arce 570, CABA"}],
+        "gerentes": [{"name": "Ana Pérez", "dni": 11111111, "personal_address": "Calle Larga 559, Piso 4, Of 401, CABA"}]}}
+    _, est = consolidar(const, [])
+    ana = next(iter(est.personas.values()))
+    assert [d["valor"] for d in ana["domicilios_reales"]] == ["Arce 570, CABA"]
+    assert ana["special_address"] == "Calle Larga 559, Piso 4, Of 401, CABA"
