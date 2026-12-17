@@ -96,7 +96,7 @@ dependencies = [
 [[package]]
 name = "bora-parser"
 version = "0.1.0"
-source = { git = "https://github.com/Ignacio-ibarra/bora_parser#0817f63c6474b94e2fa38a697acf63356d9ede24" }
+source = { git = "https://github.com/Ignacio-ibarra/bora_parser#94903a5dfd42e27366ce3ca119927fbbdfc377c5" }
 dependencies = [
     { name = "ftfy" },
     { name = "httpx" },
