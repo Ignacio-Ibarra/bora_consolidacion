@@ -263,14 +263,31 @@ def actos_a_ops(aviso: str, fecha_publicacion: str, modificacion: dict, ident: I
     return ops
 
 
-def consolidar(constitucion: Optional[dict], modificaciones: list[dict], rectificaciones: Optional[list[dict]] = None) -> tuple[Registro, Estado]:
+def elegir_constitucion(constituciones: list[dict]) -> tuple[Optional[dict], list[str]]:
+    """De varias constituciones de la misma sociedad, la que vale: la ÚLTIMA publicada. Devuelve (elegida, advertencias).
+
+    Una constitución republicada es el mismo edicto publicado de nuevo porque el anterior tenía un error; el instrumento se rehace con
+    fecha nueva, así que la última es la corregida. Las anteriores se descartan y cada una deja una advertencia (que se pasa a `consolidar`).
+    `constituciones`: [{"aviso", "fecha", "parsed"}]; el orden es por fecha de publicación y, a igual fecha, por id de aviso."""
+    if not constituciones:
+        return None, []
+    ordenadas = sorted(constituciones, key=lambda c: (c["fecha"], c["aviso"]))
+    elegida = ordenadas[-1]
+    return elegida, [
+        f"{c['aviso']}: constitución republicada; se usa {elegida['aviso']}, la última publicada, y esta se descarta" for c in ordenadas[:-1]
+    ]
+
+
+def consolidar(constitucion: Optional[dict], modificaciones: list[dict], rectificaciones: Optional[list[dict]] = None,
+               advertencias: Optional[list[str]] = None) -> tuple[Registro, Estado]:
     """`constitucion`: {"aviso", "fecha", "parsed"} o None. `modificaciones`: [{"aviso", "fecha", "resultado"}] con `resultado` = dict de `ParsedDataModificacion`.
     `rectificaciones`: [{"aviso", "fecha", "resultado"}] con `resultado` = dict de `Rectificacion[...]` (`rectifica_nro_aviso_interno`, `descripcion_cambio`, `cambios`).
 
     Las personas se resuelven en orden cronológico de publicación, y los actos se aplican por fecha de acto. Las rectificaciones se aplican antes, al aviso
-    que corrigen (se lo encuentra por su `nro_aviso_interno`); una cuyo aviso no está entre los dados no se aplica y deja una advertencia."""
+    que corrigen (se lo encuentra por su `nro_aviso_interno`); una cuyo aviso no está entre los dados no se aplica y deja una advertencia.
+    `advertencias`: las que ya trae quien llama (por ejemplo las de `elegir_constitucion`); se suman a las de la consolidación."""
     ident = Identidades()
-    avisos_extra: list[str] = []
+    avisos_extra: list[str] = list(advertencias or [])
     por_nro = {}                                                     # nro_aviso_interno -> ("constitucion", None) | ("modificacion", id de aviso)
     if constitucion and nro_normalizado(constitucion["parsed"].get("nro_aviso_interno")):
         por_nro[nro_normalizado(constitucion["parsed"]["nro_aviso_interno"])] = ("constitucion", constitucion["aviso"])

@@ -113,12 +113,13 @@ def main() -> int:
     print("\n".join("   " + l for l in lineas))
     print(f"   {len(consts)} constitución(es), {len(modifs)} modificación(es), {len(rects)} rectificación(es) o complemento(s)")
     if len(consts) > 1:
-        print("   OJO: hay más de una constitución (¿republicada?); se usa la primera.")
+        print("   OJO: hay más de una constitución (¿republicada?); se usa la última publicada.")
 
     print("== 4. parseo (bora_parser; lo ya parseado no se repite)")
     registros = []
     const = None
     if consts:
+        consts = [consts[-1]]                                       # republicada: vale la última publicada (`traductor.elegir_constitucion`)
         reg = extraccion.extraer(consts[0], emp.razon_social, "constitucion", parseados_dir, a.rehacer)
         registros.append(reg)
         const = {"aviso": consts[0]["id"], "fecha": consts[0]["fecha"], "parsed": reg["resultado"]}
